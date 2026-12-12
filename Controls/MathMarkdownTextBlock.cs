@@ -18,6 +18,7 @@ public sealed class MathMarkdownTextBlock : MarkdownTextBlock
     private int _revision;
     private bool _loaded;
     private uint? _renderedColor;
+    private string? _lastRenderedSource;
 
     public string SourceText
     {
@@ -36,6 +37,7 @@ public sealed class MathMarkdownTextBlock : MarkdownTextBlock
         {
             _loaded = false;
             _revision++;
+            _lastRenderedSource = null;
             Text = string.Empty;
             Config = new MarkdownConfig();
         };
@@ -53,12 +55,21 @@ public sealed class MathMarkdownTextBlock : MarkdownTextBlock
             return;
         }
         var source = SourceText ?? string.Empty;
+        var brush = Foreground as SolidColorBrush;
+        var color = brush?.Color ?? (ActualTheme == ElementTheme.Dark ? Microsoft.UI.Colors.White : Microsoft.UI.Colors.Black);
+        var argb = ((uint)color.A << 24) | ((uint)color.R << 16) | ((uint)color.G << 8) | color.B;
+        if (string.Equals(source, _lastRenderedSource, StringComparison.Ordinal) && _renderedColor == argb)
+        {
+            return;
+        }
         if (source.IndexOfAny(['$', '\\']) < 0)
         {
             if (Config?.ImageProvider is not null)
             {
                 Config = new MarkdownConfig();
             }
+            _renderedColor = argb;
+            _lastRenderedSource = source;
             Text = source;
             return;
         }
@@ -69,9 +80,17 @@ public sealed class MathMarkdownTextBlock : MarkdownTextBlock
             {
                 return;
             }
-            var brush = Foreground as SolidColorBrush;
-            var color = brush?.Color ?? (ActualTheme == ElementTheme.Dark ? Microsoft.UI.Colors.White : Microsoft.UI.Colors.Black);
-            var argb = ((uint)color.A << 24) | ((uint)color.R << 16) | ((uint)color.G << 8) | color.B;
+            if (parsed.Formulas.Count == 0)
+            {
+                if (Config?.ImageProvider is not null)
+                {
+                    Config = new MarkdownConfig();
+                }
+                _renderedColor = argb;
+                _lastRenderedSource = source;
+                Text = source;
+                return;
+            }
             var images = new Dictionary<string, FormulaImage>();
             var markdown = parsed.Markdown;
             var pixels = 0d;
@@ -98,6 +117,7 @@ public sealed class MathMarkdownTextBlock : MarkdownTextBlock
                 Text = string.Empty;
             }
             _renderedColor = argb;
+            _lastRenderedSource = source;
             Config = new MarkdownConfig { ImageProvider = new FormulaImageProvider(this, parsed.Formulas, images) };
             Text = markdown;
         }
@@ -105,6 +125,7 @@ public sealed class MathMarkdownTextBlock : MarkdownTextBlock
         {
             if (_loaded && revision == _revision)
             {
+                _lastRenderedSource = source;
                 Text = source;
             }
         }

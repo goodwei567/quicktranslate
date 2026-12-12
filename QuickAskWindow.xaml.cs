@@ -160,7 +160,8 @@ public sealed partial class QuickAskWindow : Window
 
     private void OnWindowActivated(object sender, Microsoft.UI.Xaml.WindowActivatedEventArgs args)
     {
-        if (args.WindowActivationState != WindowActivationState.Deactivated && !IsClosed)
+        // Only auto-focus when programmatically activated (hotkey/tray); clicking an answer or dropdown keeps user focus.
+        if (args.WindowActivationState == WindowActivationState.CodeActivated && !IsClosed)
         {
             _ = FocusComposerAsync();
         }
@@ -320,13 +321,19 @@ public sealed partial class QuickAskWindow : Window
             var lastPreviewAt = 0L;
             if (settings.EnableStreaming)
             {
+                var containsMath = false;
                 await foreach (var chunk in _translator.StreamChatAsync(messages, settings, token)
                                    .WithCancellation(token))
                 {
                     token.ThrowIfCancellationRequested();
+                    if (!containsMath && chunk.IndexOfAny(['$', '\\']) >= 0)
+                    {
+                        containsMath = true;
+                    }
                     builder.Append(chunk);
                     var now = Environment.TickCount64;
-                    if (now - lastPreviewAt >= 80)
+                    var interval = containsMath ? 180 : 80;
+                    if (now - lastPreviewAt >= interval)
                     {
                         turn.UpdateAnswer(builder.ToString());
                         lastPreviewAt = now;

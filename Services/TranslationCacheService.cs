@@ -9,6 +9,8 @@ public sealed class TranslationCacheService
 {
     private const int MaximumEntries = 250;
     private static readonly TimeSpan MaximumAge = TimeSpan.FromDays(30);
+    private static readonly JsonSerializerOptions ReadOptions = new() { PropertyNameCaseInsensitive = true };
+    private static readonly JsonSerializerOptions WriteOptions = new() { WriteIndented = false };
     private readonly string _cachePath;
     private readonly object _gate = new();
     private Dictionary<string, CacheEntry>? _entries;
@@ -116,7 +118,7 @@ public sealed class TranslationCacheService
             {
                 _entries = JsonSerializer.Deserialize<Dictionary<string, CacheEntry>>(
                     File.ReadAllText(_cachePath),
-                    new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+                    ReadOptions);
             }
         }
         catch (JsonException)
@@ -150,10 +152,7 @@ public sealed class TranslationCacheService
     {
         try
         {
-            AtomicFile.WriteAllText(_cachePath, JsonSerializer.Serialize(_entries, new JsonSerializerOptions
-            {
-                WriteIndented = false
-            }));
+            AtomicFile.WriteAllText(_cachePath, JsonSerializer.Serialize(_entries, WriteOptions));
         }
         catch (IOException)
         {

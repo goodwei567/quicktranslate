@@ -137,6 +137,9 @@ public sealed class ScreenshotCaptureService
         var dimmedDc = IntPtr.Zero;
         var dimmedBitmap = IntPtr.Zero;
         var oldDimmed = IntPtr.Zero;
+        var shadeDc = IntPtr.Zero;
+        var shadeBitmap = IntPtr.Zero;
+        var oldShade = IntPtr.Zero;
         var backbufferDc = IntPtr.Zero;
         var backbufferBitmap = IntPtr.Zero;
         var oldBackbuffer = IntPtr.Zero;
@@ -147,12 +150,12 @@ public sealed class ScreenshotCaptureService
         var classRegistered = false;
         var className = $"QuickTranslate.ScreenshotOverlay.{Guid.NewGuid():N}";
         var moduleHandle = GetModuleHandleW(null);
-        byte[] originalPixels;
+        IntPtr originalBits;
 
         try
         {
             originalDc = CreateCompatibleDC(screenDc);
-            originalBitmap = CreateTopDownDib(screenDc, vw, vh, out var originalBits);
+            originalBitmap = CreateTopDownDib(screenDc, vw, vh, out originalBits);
             if (originalDc == IntPtr.Zero || originalBitmap == IntPtr.Zero || originalBits == IntPtr.Zero)
             {
                 throw new InvalidOperationException("无法创建屏幕截图缓冲区。");
@@ -172,28 +175,39 @@ public sealed class ScreenshotCaptureService
             oldBackbuffer = SelectObject(backbufferDc, backbufferBitmap);
 
             dimmedDc = CreateCompatibleDC(screenDc);
-            dimmedBitmap = CreateTopDownDib(screenDc, vw, vh, out var dimmedBits);
-            if (dimmedDc == IntPtr.Zero || dimmedBitmap == IntPtr.Zero || dimmedBits == IntPtr.Zero)
+            dimmedBitmap = CreateCompatibleBitmap(screenDc, vw, vh);
+            if (dimmedDc == IntPtr.Zero || dimmedBitmap == IntPtr.Zero)
             {
                 throw new InvalidOperationException("无法初始化截图遮罩缓冲区。");
             }
             oldDimmed = SelectObject(dimmedDc, dimmedBitmap);
+            BitBlt(dimmedDc, 0, 0, vw, vh, originalDc, 0, 0, SrcCopy);
+
+            // Dim directly in GDI with a 1x1 black source to avoid allocating full-screen managed LOH buffers.
+            shadeDc = CreateCompatibleDC(screenDc);
+            shadeBitmap = CreateTopDownDib(screenDc, 1, 1, out var shadeBits);
+            if (shadeDc != IntPtr.Zero && shadeBitmap != IntPtr.Zero && shadeBits != IntPtr.Zero)
+            {
+                Marshal.WriteInt32(shadeBits, 0);
+                oldShade = SelectObject(shadeDc, shadeBitmap);
+                var blend = new BlendFunction { BlendOp = 0, BlendFlags = 0, SourceConstantAlpha = 128, AlphaFormat = 0 };
+                _ = GdiAlphaBlend(dimmedDc, 0, 0, vw, vh, shadeDc, 0, 0, 1, 1, blend);
+                SelectObject(shadeDc, oldShade);
+                oldShade = IntPtr.Zero;
+            }
+            if (shadeBitmap != IntPtr.Zero)
+            {
+                DeleteObject(shadeBitmap);
+                shadeBitmap = IntPtr.Zero;
+            }
+            if (shadeDc != IntPtr.Zero)
+            {
+                DeleteDC(shadeDc);
+                shadeDc = IntPtr.Zero;
+            }
 
             ReleaseDC(IntPtr.Zero, screenDc);
             screenDc = IntPtr.Zero;
-
-            var pixelByteCount = checked(vw * vh * 4);
-            originalPixels = new byte[pixelByteCount];
-            Marshal.Copy(originalBits, originalPixels, 0, pixelByteCount);
-
-            var dimmedPixels = new byte[pixelByteCount];
-            var srcPixels = MemoryMarshal.Cast<byte, uint>(originalPixels);
-            var dstPixels = MemoryMarshal.Cast<byte, uint>(dimmedPixels);
-            for (var i = 0; i < srcPixels.Length; i++)
-            {
-                dstPixels[i] = ((srcPixels[i] >> 1) & 0x007F7F7Fu) | 0xFF000000u;
-            }
-            Marshal.Copy(dimmedPixels, 0, dimmedBits, pixelByteCount);
 
             // Crisp blue border (#4DA3FF in BGR) matching QuickTranslate's accent across light and dark screens.
             borderPen = CreatePen(PsSolid, Math.Max(2, (int)Math.Round(2 * hintScale)), 0x00FFA34D);
@@ -457,7 +471,7 @@ public sealed class ScreenshotCaptureService
 
             var width = selectedRect.Right - selectedRect.Left;
             var height = selectedRect.Bottom - selectedRect.Top;
-            var cropped = CropOpaqueBgra(originalPixels, vw, selectedRect.Left, selectedRect.Top, width, height);
+            var cropped = CropOpaqueBgra(originalBits, vw, selectedRect.Left, selectedRect.Top, width, height);
             var anchor = new PointInt32(vx + selectedRect.Left + width / 2, vy + selectedRect.Top + height / 2);
             return new RawRegionCapture(cropped, width, height, anchor);
         }
@@ -466,6 +480,18 @@ public sealed class ScreenshotCaptureService
             if (screenDc != IntPtr.Zero)
             {
                 ReleaseDC(IntPtr.Zero, screenDc);
+            }
+            if (oldShade != IntPtr.Zero && shadeDc != IntPtr.Zero)
+            {
+                SelectObject(shadeDc, oldShade);
+            }
+            if (shadeBitmap != IntPtr.Zero)
+            {
+                DeleteObject(shadeBitmap);
+            }
+            if (shadeDc != IntPtr.Zero)
+            {
+                DeleteDC(shadeDc);
             }
             if (oldOriginal != IntPtr.Zero && originalDc != IntPtr.Zero)
             {
@@ -526,20 +552,21 @@ public sealed class ScreenshotCaptureService
         }
     }
 
-    private static byte[] CropOpaqueBgra(byte[] sourcePixels, int sourceWidth, int left, int top, int width, int height)
+    private static byte[] CropOpaqueBgra(IntPtr sourceBits, int sourceWidth, int left, int top, int width, int height)
     {
         var cropped = new byte[checked(width * height * 4)];
-        var srcUints = MemoryMarshal.Cast<byte, uint>(sourcePixels);
-        var dstUints = MemoryMarshal.Cast<byte, uint>(cropped);
+        var rowByteCount = width * 4;
         for (var row = 0; row < height; row++)
         {
-            var srcOffset = (top + row) * sourceWidth + left;
-            var dstOffset = row * width;
-            for (var col = 0; col < width; col++)
-            {
-                // GDI BitBlt can leave alpha bytes zeroed; force full opacity before PNG encoding.
-                dstUints[dstOffset + col] = srcUints[srcOffset + col] | 0xFF000000u;
-            }
+            var byteOffset = (nint)(((long)(top + row) * sourceWidth + left) * 4L);
+            Marshal.Copy(sourceBits + byteOffset, cropped, row * rowByteCount, rowByteCount);
+        }
+
+        // GDI BitBlt can leave alpha bytes zeroed; force full opacity before PNG encoding.
+        var dstUints = MemoryMarshal.Cast<byte, uint>(cropped);
+        for (var i = 0; i < dstUints.Length; i++)
+        {
+            dstUints[i] |= 0xFF000000u;
         }
 
         return cropped;
@@ -740,6 +767,22 @@ public sealed class ScreenshotCaptureService
     [DllImport("gdi32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool DeleteObject(IntPtr hObject);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BlendFunction
+    {
+        public byte BlendOp;
+        public byte BlendFlags;
+        public byte SourceConstantAlpha;
+        public byte AlphaFormat;
+    }
+
+    [DllImport("msimg32.dll", EntryPoint = "AlphaBlend")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GdiAlphaBlend(
+        IntPtr hdcDest, int xoriginDest, int yoriginDest, int wDest, int hDest,
+        IntPtr hdcSrc, int xoriginSrc, int yoriginSrc, int wSrc, int hSrc,
+        BlendFunction ftn);
 
     [DllImport("gdi32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]

@@ -5,6 +5,8 @@ namespace QuickTranslate.Services;
 
 public sealed class TranslationHistoryService
 {
+    private static readonly JsonSerializerOptions ReadOptions = new() { PropertyNameCaseInsensitive = true };
+    private static readonly JsonSerializerOptions WriteOptions = new() { WriteIndented = false };
     private readonly string _historyPath;
     private readonly object _gate = new();
     private List<TranslationHistoryEntry>? _entries;
@@ -194,7 +196,7 @@ public sealed class TranslationHistoryService
             {
                 _entries = JsonSerializer.Deserialize<List<TranslationHistoryEntry>>(
                     File.ReadAllText(_historyPath),
-                    new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+                    ReadOptions);
             }
         }
         catch (JsonException)
@@ -226,9 +228,6 @@ public sealed class TranslationHistoryService
 
     private void Save()
     {
-        AtomicFile.WriteAllText(_historyPath, JsonSerializer.Serialize(_entries, new JsonSerializerOptions
-        {
-            WriteIndented = false
-        }));
+        AtomicFile.WriteAllText(_historyPath, JsonSerializer.Serialize(_entries, WriteOptions));
     }
 }

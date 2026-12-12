@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$Version = "1.2.0"
+    [string]$Version = "1.3.0"
 )
 
 $ErrorActionPreference = "Stop"
@@ -37,6 +37,8 @@ if ($LASTEXITCODE -ne 0) {
     -p:RuntimeIdentifier=win-x64 `
     -p:SelfContained=true `
     -p:PublishTrimmed=false `
+    -p:DebugType=none `
+    -p:DebugSymbols=false `
     -p:Version=$Version `
     --no-restore `
     -o $publishDirectory
@@ -44,6 +46,27 @@ if ($LASTEXITCODE -ne 0) {
     throw "dotnet publish failed."
 }
 
+# Keep Chinese and English WinUI MUI/resource folders; prune unused locale folders from the portable bundle.
+$keepLocales = @("zh-cn", "zh-tw", "zh-hans", "zh-hant", "en-us", "en-gb")
+Get-ChildItem -LiteralPath $publishDirectory -Directory |
+    Where-Object {
+        ($_.Name -match '^[a-z]{2,3}(-[A-Za-z]{2,4}){0,2}$') -and
+        ($keepLocales -notcontains $_.Name.ToLowerInvariant()) -and
+        ((Get-ChildItem -LiteralPath $_.FullName -File | Where-Object { $_.Name -notmatch '\.(mui|resources\.dll)$' }).Count -eq 0)
+    } |
+    ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force }
+
+# Remove any stray debug symbols.
+Get-ChildItem -LiteralPath $publishDirectory -Filter "*.pdb" -File |
+    ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force }
+
 Compress-Archive -Path (Join-Path $publishDirectory "*") -DestinationPath $archivePath -CompressionLevel Optimal
-Write-Host "Published: $publishDirectory"
-Write-Host "Archive:   $archivePath"
+
+$publishedFiles = Get-ChildItem -LiteralPath $publishDirectory -Recurse -File
+$unpackedMb = (($publishedFiles | Measure-Object Length -Sum).Sum) / 1MB
+$archiveMb = (Get-Item -LiteralPath $archivePath).Length / 1MB
+$hash = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash
+
+Write-Host ("Published: {0} ({1} files, {2:N2} MB unpacked)" -f $publishDirectory, $publishedFiles.Count, $unpackedMb)
+Write-Host ("Archive:   {0} ({1:N2} MB)" -f $archivePath, $archiveMb)
+Write-Host ("SHA-256:   {0}" -f $hash)

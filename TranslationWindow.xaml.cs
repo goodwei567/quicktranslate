@@ -538,12 +538,16 @@ public sealed partial class TranslationWindow : Window
             return;
         }
 
-        var shouldReloadPreview = !ReferenceEquals(_sourceImagePng, pngBytes) || ScreenshotPreviewImage.Source is null;
+        var isNewImage = !ReferenceEquals(_sourceImagePng, pngBytes);
+        var shouldReloadPreview = isNewImage || ScreenshotPreviewImage.Source is null;
         _isScreenshotMode = true;
         _sourceImagePng = pngBytes;
         _sourceImageWidth = width;
         _sourceImageHeight = height;
-        _original = $"[截图 {width} × {height}]";
+        if (isNewImage || string.IsNullOrEmpty(_original))
+        {
+            _original = $"[截图 {width} × {height} · {DateTime.Now:HH:mm:ss}]";
+        }
         _translation = string.Empty;
         _originalExpanded = false;
         OriginalTextBlock.Visibility = Visibility.Collapsed;
@@ -717,12 +721,18 @@ public sealed partial class TranslationWindow : Window
             token.ThrowIfCancellationRequested();
             if (settings.EnableStreaming)
             {
+                var containsMath = false;
                 await foreach (var chunk in streamRequest(token).WithCancellation(token))
                 {
                     token.ThrowIfCancellationRequested();
+                    if (!containsMath && chunk.IndexOfAny(['$', '\\']) >= 0)
+                    {
+                        containsMath = true;
+                    }
                     builder.Append(chunk);
                     var now = Environment.TickCount64;
-                    if (now - lastPreviewAt >= 80)
+                    var interval = containsMath ? 180 : 80;
+                    if (now - lastPreviewAt >= interval)
                     {
                         UpdateStreamingPreview(builder.ToString());
                         lastPreviewAt = now;
@@ -931,15 +941,21 @@ public sealed partial class TranslationWindow : Window
             var isScreenshot = _isScreenshotMode && _sourceImagePng is { Length: > 0 };
             if (settings.EnableStreaming)
             {
+                var containsMath = false;
                 var stream = isScreenshot
                     ? _translator.StreamAskAboutImageAsync(_sourceImagePng!, _translation, history, turn.Question, settings, token)
                     : _translator.StreamAskAsync(_original, _translation, history, turn.Question, settings, token);
                 await foreach (var chunk in stream.WithCancellation(token))
                 {
                     token.ThrowIfCancellationRequested();
+                    if (!containsMath && chunk.IndexOfAny(['$', '\\']) >= 0)
+                    {
+                        containsMath = true;
+                    }
                     builder.Append(chunk);
                     var now = Environment.TickCount64;
-                    if (now - lastPreviewAt >= 80)
+                    var interval = containsMath ? 180 : 80;
+                    if (now - lastPreviewAt >= interval)
                     {
                         turn.UpdateAnswer(builder.ToString());
                         lastPreviewAt = now;

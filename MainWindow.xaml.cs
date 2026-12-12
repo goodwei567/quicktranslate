@@ -694,6 +694,7 @@ public sealed partial class MainWindow : Window
         _lifetimeCancellation.Dispose();
         _globalHotkey.HotkeyPressed -= OnHotkeyPressed;
         _globalHotkey.Dispose();
+        _selectionCapture.Dispose();
         _translationWindow?.CloseForShutdown();
         _quickAskWindow?.CloseForShutdown();
     }

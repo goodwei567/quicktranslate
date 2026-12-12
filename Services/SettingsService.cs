@@ -5,7 +5,11 @@ namespace QuickTranslate.Services;
 
 public sealed class SettingsService
 {
+    private static readonly JsonSerializerOptions WriteOptions = new() { WriteIndented = true };
     private readonly string _settingsPath;
+    private readonly object _cacheLock = new();
+    private AppSettings? _cachedSettings;
+    private DateTime _cachedWriteTimeUtc;
 
     public event EventHandler? Saved;
 
@@ -19,79 +23,104 @@ public sealed class SettingsService
 
     public AppSettings Load()
     {
-        try
+        AppSettings? legacyToRewrite = null;
+        AppSettings loaded;
+        lock (_cacheLock)
         {
-            if (File.Exists(_settingsPath))
+            try
             {
-                using var document = JsonDocument.Parse(File.ReadAllText(_settingsPath));
-                var root = document.RootElement;
-                var hasLegacyApiKey = root.ValueKind == JsonValueKind.Object && root.TryGetProperty("GeminiApiKey", out _);
-                var modelId = ReadString(root, "ModelId");
-                if (string.IsNullOrWhiteSpace(modelId))
+                if (File.Exists(_settingsPath))
                 {
-                    // Migrate the last Gemini-specific setting without reading or retaining its old API key.
-                    modelId = ReadString(root, "GeminiModel");
+                    var writeTimeUtc = File.GetLastWriteTimeUtc(_settingsPath);
+                    if (_cachedSettings is not null && writeTimeUtc == _cachedWriteTimeUtc)
+                    {
+                        return Clone(_cachedSettings);
+                    }
+
+                    using var document = JsonDocument.Parse(File.ReadAllText(_settingsPath));
+                    var root = document.RootElement;
+                    var hasLegacyApiKey = root.ValueKind == JsonValueKind.Object && root.TryGetProperty("GeminiApiKey", out _);
+                    var modelId = ReadString(root, "ModelId");
+                    if (string.IsNullOrWhiteSpace(modelId))
+                    {
+                        // Migrate the last Gemini-specific setting without reading or retaining its old API key.
+                        modelId = ReadString(root, "GeminiModel");
+                    }
+
+                    var settings = new AppSettings
+                    {
+                        MagpieBaseUrl = NormalizeBaseUrl(ReadString(root, "MagpieBaseUrl")),
+                        ModelId = string.IsNullOrWhiteSpace(modelId) || modelId.Equals("gemini-2.0-flash", StringComparison.OrdinalIgnoreCase)
+                            ? "auto/gemini-3.8-flash"
+                            : modelId.Trim(),
+                        TargetLanguage = ReadString(root, "TargetLanguage") is { Length: > 0 } language
+                            ? language.Trim()
+                            : "中文",
+                        TaskPrompt = TaskPrompts.Normalize(ReadString(root, "TaskPrompt")),
+                        HotkeyModifiers = ReadUInt32(root, "HotkeyModifiers", HotkeyGesture.Default.Modifiers),
+                        HotkeyVirtualKey = ReadUInt32(root, "HotkeyVirtualKey", HotkeyGesture.Default.VirtualKey),
+                        AskHotkeyModifiers = ReadUInt32(root, "AskHotkeyModifiers", HotkeyGesture.DefaultAsk.Modifiers),
+                        AskHotkeyVirtualKey = ReadUInt32(root, "AskHotkeyVirtualKey", HotkeyGesture.DefaultAsk.VirtualKey),
+                        ScreenshotHotkeyModifiers = ReadUInt32(root, "ScreenshotHotkeyModifiers", HotkeyGesture.DefaultScreenshot.Modifiers),
+                        ScreenshotHotkeyVirtualKey = ReadUInt32(root, "ScreenshotHotkeyVirtualKey", HotkeyGesture.DefaultScreenshot.VirtualKey),
+                        StartWithWindows = ReadBoolean(root, "StartWithWindows", false),
+                        UseAdministratorMode = ReadBoolean(root, "UseAdministratorMode", false),
+                        AutoElevateForProtectedApps = ReadBoolean(root, "AutoElevateForProtectedApps", true),
+                        MinimizeToTrayOnClose = ReadBoolean(root, "MinimizeToTrayOnClose", true),
+                        EnableStreaming = ReadBoolean(root, "EnableStreaming", true),
+                        EnableTranslationCache = ReadBoolean(root, "EnableTranslationCache", true),
+                        EnableTranslationHistory = ReadBoolean(root, "EnableTranslationHistory", true),
+                        HistoryLimit = Math.Clamp(ReadInt32(root, "HistoryLimit", 200), 20, 1000),
+                        ReasoningEffortByModel = ReadReasoningEfforts(root)
+                    };
+                    var hotkey = HotkeyGesture.FromSettings(settings);
+                    settings.HotkeyModifiers = hotkey.Modifiers;
+                    settings.HotkeyVirtualKey = hotkey.VirtualKey;
+                    var askHotkey = HotkeyGesture.FromAskSettings(settings);
+                    settings.AskHotkeyModifiers = askHotkey.Modifiers;
+                    settings.AskHotkeyVirtualKey = askHotkey.VirtualKey;
+                    var screenshotHotkey = HotkeyGesture.FromScreenshotSettings(settings);
+                    settings.ScreenshotHotkeyModifiers = screenshotHotkey.Modifiers;
+                    settings.ScreenshotHotkeyVirtualKey = screenshotHotkey.VirtualKey;
+
+                    _cachedSettings = Clone(settings);
+                    _cachedWriteTimeUtc = writeTimeUtc;
+                    if (hasLegacyApiKey)
+                    {
+                        legacyToRewrite = Clone(settings);
+                    }
+
+                    loaded = settings;
                 }
-
-                var settings = new AppSettings
+                else
                 {
-                    MagpieBaseUrl = NormalizeBaseUrl(ReadString(root, "MagpieBaseUrl")),
-                    ModelId = string.IsNullOrWhiteSpace(modelId) || modelId.Equals("gemini-2.0-flash", StringComparison.OrdinalIgnoreCase)
-                        ? "auto/gemini-3.8-flash"
-                        : modelId.Trim(),
-                    TargetLanguage = ReadString(root, "TargetLanguage") is { Length: > 0 } language
-                        ? language.Trim()
-                        : "中文",
-                    TaskPrompt = TaskPrompts.Normalize(ReadString(root, "TaskPrompt")),
-                    HotkeyModifiers = ReadUInt32(root, "HotkeyModifiers", HotkeyGesture.Default.Modifiers),
-                    HotkeyVirtualKey = ReadUInt32(root, "HotkeyVirtualKey", HotkeyGesture.Default.VirtualKey),
-                    AskHotkeyModifiers = ReadUInt32(root, "AskHotkeyModifiers", HotkeyGesture.DefaultAsk.Modifiers),
-                    AskHotkeyVirtualKey = ReadUInt32(root, "AskHotkeyVirtualKey", HotkeyGesture.DefaultAsk.VirtualKey),
-                    ScreenshotHotkeyModifiers = ReadUInt32(root, "ScreenshotHotkeyModifiers", HotkeyGesture.DefaultScreenshot.Modifiers),
-                    ScreenshotHotkeyVirtualKey = ReadUInt32(root, "ScreenshotHotkeyVirtualKey", HotkeyGesture.DefaultScreenshot.VirtualKey),
-                    StartWithWindows = ReadBoolean(root, "StartWithWindows", false),
-                    UseAdministratorMode = ReadBoolean(root, "UseAdministratorMode", false),
-                    AutoElevateForProtectedApps = ReadBoolean(root, "AutoElevateForProtectedApps", true),
-                    MinimizeToTrayOnClose = ReadBoolean(root, "MinimizeToTrayOnClose", true),
-                    EnableStreaming = ReadBoolean(root, "EnableStreaming", true),
-                    EnableTranslationCache = ReadBoolean(root, "EnableTranslationCache", true),
-                    EnableTranslationHistory = ReadBoolean(root, "EnableTranslationHistory", true),
-                    HistoryLimit = Math.Clamp(ReadInt32(root, "HistoryLimit", 200), 20, 1000),
-                    ReasoningEffortByModel = ReadReasoningEfforts(root)
-                };
-                var hotkey = HotkeyGesture.FromSettings(settings);
-                settings.HotkeyModifiers = hotkey.Modifiers;
-                settings.HotkeyVirtualKey = hotkey.VirtualKey;
-                var askHotkey = HotkeyGesture.FromAskSettings(settings);
-                settings.AskHotkeyModifiers = askHotkey.Modifiers;
-                settings.AskHotkeyVirtualKey = askHotkey.VirtualKey;
-                var screenshotHotkey = HotkeyGesture.FromScreenshotSettings(settings);
-                settings.ScreenshotHotkeyModifiers = screenshotHotkey.Modifiers;
-                settings.ScreenshotHotkeyVirtualKey = screenshotHotkey.VirtualKey;
-
-                // Rewrite once if legacy settings still contain a direct Gemini API key.
-                if (hasLegacyApiKey)
-                {
-                    Save(settings);
+                    loaded = new AppSettings();
                 }
-
-                return settings;
+            }
+            catch (JsonException)
+            {
+                // Fall back to defaults when a previous settings file is incomplete.
+                loaded = new AppSettings();
+            }
+            catch (IOException)
+            {
+                // A locked or unavailable file should not prevent the app from starting.
+                loaded = new AppSettings();
+            }
+            catch (UnauthorizedAccessException)
+            {
+                // Report write permissions when saving, rather than failing during startup.
+                loaded = new AppSettings();
             }
         }
-        catch (JsonException)
+
+        // Rewrite once outside the lock if legacy settings still contain a direct Gemini API key.
+        if (legacyToRewrite is not null)
         {
-            // Fall back to defaults when a previous settings file is incomplete.
-        }
-        catch (IOException)
-        {
-            // A locked or unavailable file should not prevent the app from starting.
-        }
-        catch (UnauthorizedAccessException)
-        {
-            // Report write permissions when saving, rather than failing during startup.
+            Save(legacyToRewrite);
         }
 
-        return new AppSettings();
+        return loaded;
     }
 
     public void Save(AppSettings settings)
@@ -126,14 +155,40 @@ public sealed class SettingsService
             ReasoningEffortByModel = NormalizeReasoningEfforts(settings.ReasoningEffortByModel)
         };
 
-        var json = JsonSerializer.Serialize(normalized, new JsonSerializerOptions
-        {
-            WriteIndented = true
-        });
+        var json = JsonSerializer.Serialize(normalized, WriteOptions);
 
-        AtomicFile.WriteAllText(_settingsPath, json);
+        lock (_cacheLock)
+        {
+            AtomicFile.WriteAllText(_settingsPath, json);
+            _cachedSettings = Clone(normalized);
+            _cachedWriteTimeUtc = File.GetLastWriteTimeUtc(_settingsPath);
+        }
+
         Saved?.Invoke(this, EventArgs.Empty);
     }
+
+    private static AppSettings Clone(AppSettings source) => new()
+    {
+        MagpieBaseUrl = source.MagpieBaseUrl,
+        ModelId = source.ModelId,
+        TargetLanguage = source.TargetLanguage,
+        TaskPrompt = source.TaskPrompt,
+        HotkeyModifiers = source.HotkeyModifiers,
+        HotkeyVirtualKey = source.HotkeyVirtualKey,
+        AskHotkeyModifiers = source.AskHotkeyModifiers,
+        AskHotkeyVirtualKey = source.AskHotkeyVirtualKey,
+        ScreenshotHotkeyModifiers = source.ScreenshotHotkeyModifiers,
+        ScreenshotHotkeyVirtualKey = source.ScreenshotHotkeyVirtualKey,
+        StartWithWindows = source.StartWithWindows,
+        UseAdministratorMode = source.UseAdministratorMode,
+        AutoElevateForProtectedApps = source.AutoElevateForProtectedApps,
+        MinimizeToTrayOnClose = source.MinimizeToTrayOnClose,
+        EnableStreaming = source.EnableStreaming,
+        EnableTranslationCache = source.EnableTranslationCache,
+        EnableTranslationHistory = source.EnableTranslationHistory,
+        HistoryLimit = source.HistoryLimit,
+        ReasoningEffortByModel = new Dictionary<string, string>(source.ReasoningEffortByModel, StringComparer.OrdinalIgnoreCase)
+    };
 
     private static string ReadString(JsonElement root, string propertyName) =>
         root.ValueKind == JsonValueKind.Object && root.TryGetProperty(propertyName, out var value) && value.ValueKind == JsonValueKind.String

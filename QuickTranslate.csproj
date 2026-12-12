@@ -24,6 +24,7 @@
     <Description>Windows selection translator powered by a local Magpie OpenAI-compatible API.</Description>
     <RepositoryUrl>https://github.com/goodwei567/quicktranslate</RepositoryUrl>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <SatelliteResourceLanguages>zh-Hans;zh-Hant;zh-CN;zh-TW;en-US</SatelliteResourceLanguages>
   </PropertyGroup>
 
   <ItemGroup>
@@ -72,6 +73,12 @@
     <PackageReference Include="CommunityToolkit.Labs.WinUI.Controls.MarkdownTextBlock" Version="0.1.251217-build.2433" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.2957" />
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.6.4" />
+    <!-- Exclude unused WindowsAppSDK AI/ML/Search/Widgets subpackages (saves ~52 MB of ONNX/DirectML/AI runtimes). -->
+    <PackageReference Include="Microsoft.WindowsAppSDK.AI" Version="2.6.4" ExcludeAssets="all" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.ML" Version="2.6.4" ExcludeAssets="all" />
+    <PackageReference Include="Microsoft.Windows.AI.MachineLearning" Version="2.4.89" ExcludeAssets="all" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.Search" Version="2.6.4" ExcludeAssets="all" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.Widgets" Version="2.6.4" ExcludeAssets="all" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools.WinApp" Version="0.7.1" />
   </ItemGroup>
 

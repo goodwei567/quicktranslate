@@ -325,13 +325,19 @@ public sealed partial class MainPage : Page
             var lastPreviewAt = 0L;
             if (settings.EnableStreaming)
             {
+                var containsMath = false;
                 await foreach (var chunk in App.Current.Translator
                                    .StreamTranslateAsync(sourceText, settings, requestCancellation.Token)
                                    .WithCancellation(requestCancellation.Token))
                 {
+                    if (!containsMath && chunk.IndexOfAny(['$', '\\']) >= 0)
+                    {
+                        containsMath = true;
+                    }
                     builder.Append(chunk);
                     var now = Environment.TickCount64;
-                    if (now - lastPreviewAt >= 80)
+                    var interval = containsMath ? 180 : 80;
+                    if (now - lastPreviewAt >= interval)
                     {
                         ResultTextBox.SourceText = builder.ToString();
                         lastPreviewAt = now;

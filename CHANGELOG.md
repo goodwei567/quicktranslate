@@ -13,6 +13,10 @@ All notable changes to QuickTranslate are documented here.
 ### Fixed
 
 - Persisted `AskHotkey`, `ScreenshotHotkey`, `UseAdministratorMode`, and `AutoElevateForProtectedApps` properly in `SettingsService.Load`/`Save`, and supported atomic swapping across all three global hotkeys.
+- Disposed cloned clipboard snapshot streams safely in `SelectionCaptureService` and timestamped screenshot history entries so consecutive same-size screenshots do not overwrite each other.
+- Reduced screenshot overlay peak memory by dimming directly in GDI (`AlphaBlend`) and cropping only the selected region instead of copying full-screen managed arrays.
+- Optimized streaming Markdown/LaTeX updates (`MathMarkdownTextBlock` fast path + adaptive throttling), added thread-safe memory caching in `SettingsService`, and stopped `QuickAskWindow` pointer clicks from stealing focus back to the input box.
+- Excluded unused `WindowsAppSDK` AI/ML/ONNX/DirectML/Search/Widgets subpackages and unused MUI locale folders from portable builds, cutting portable zip size from ~93 MB to ~68 MB (~240 MB → ~178 MB unpacked).
 - Intercepted Enter before the native multiline text box inserts a line break; Shift+Enter still inserts a newline, and IME candidate confirmation remains protected.
 
 ## [1.2.0] - 2026-11-05
