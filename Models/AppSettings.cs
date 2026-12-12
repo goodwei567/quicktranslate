@@ -14,6 +14,10 @@ public sealed class AppSettings
 
     public uint HotkeyVirtualKey { get; set; } = 0x54;
 
+    public uint ScreenshotHotkeyModifiers { get; set; } = HotkeyGesture.DefaultScreenshot.Modifiers;
+
+    public uint ScreenshotHotkeyVirtualKey { get; set; } = HotkeyGesture.DefaultScreenshot.VirtualKey;
+
     public bool StartWithWindows { get; set; }
 
     public bool MinimizeToTrayOnClose { get; set; } = true;

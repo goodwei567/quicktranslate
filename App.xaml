@@ -8,9 +8,87 @@
         <ResourceDictionary>
             <ResourceDictionary.MergedDictionaries>
                 <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
-                <!-- Other merged dictionaries here -->
             </ResourceDictionary.MergedDictionaries>
-            <!-- Other app resources here -->
+
+            <ResourceDictionary.ThemeDictionaries>
+                <ResourceDictionary x:Key="Light">
+                    <SolidColorBrush x:Key="BrandAccentBrush" Color="#0F766E" />
+                    <SolidColorBrush x:Key="BrandAccentForegroundBrush" Color="#115E59" />
+                    <SolidColorBrush x:Key="BrandAccentFillBrush" Color="#E6F4F1" />
+                    <SolidColorBrush x:Key="BrandAccentBorderBrush" Color="#B6DDD5" />
+                    <SolidColorBrush x:Key="KbdBackgroundBrush" Color="#F3F5F4" />
+                    <SolidColorBrush x:Key="KbdBorderBrush" Color="#D2DAD8" />
+                    <SolidColorBrush x:Key="StatusSuccessDotBrush" Color="#15803D" />
+                    <SolidColorBrush x:Key="StatusErrorDotBrush" Color="#DC2626" />
+
+                    <!-- Unify AccentButtonStyle across the app with the signature jade-teal brand accent. -->
+                    <SolidColorBrush x:Key="AccentButtonBackground" Color="#0F766E" />
+                    <SolidColorBrush x:Key="AccentButtonBackgroundPointerOver" Color="#0D645D" />
+                    <SolidColorBrush x:Key="AccentButtonBackgroundPressed" Color="#0A514B" />
+                    <SolidColorBrush x:Key="AccentButtonForeground" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="AccentButtonForegroundPointerOver" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="AccentButtonForegroundPressed" Color="#E6F4F1" />
+                </ResourceDictionary>
+
+                <ResourceDictionary x:Key="Default">
+                    <SolidColorBrush x:Key="BrandAccentBrush" Color="#5EEAD4" />
+                    <SolidColorBrush x:Key="BrandAccentForegroundBrush" Color="#99F6E4" />
+                    <SolidColorBrush x:Key="BrandAccentFillBrush" Color="#1A3632" />
+                    <SolidColorBrush x:Key="BrandAccentBorderBrush" Color="#2C5750" />
+                    <SolidColorBrush x:Key="KbdBackgroundBrush" Color="#242928" />
+                    <SolidColorBrush x:Key="KbdBorderBrush" Color="#3A4341" />
+                    <SolidColorBrush x:Key="StatusSuccessDotBrush" Color="#4ADE80" />
+                    <SolidColorBrush x:Key="StatusErrorDotBrush" Color="#F87171" />
+
+                    <SolidColorBrush x:Key="AccentButtonBackground" Color="#14B8A6" />
+                    <SolidColorBrush x:Key="AccentButtonBackgroundPointerOver" Color="#2DD4BF" />
+                    <SolidColorBrush x:Key="AccentButtonBackgroundPressed" Color="#0D9488" />
+                    <SolidColorBrush x:Key="AccentButtonForeground" Color="#042F2E" />
+                    <SolidColorBrush x:Key="AccentButtonForegroundPointerOver" Color="#042F2E" />
+                    <SolidColorBrush x:Key="AccentButtonForegroundPressed" Color="#042F2E" />
+                </ResourceDictionary>
+
+                <ResourceDictionary x:Key="HighContrast">
+                    <SolidColorBrush x:Key="BrandAccentBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
+                    <SolidColorBrush x:Key="BrandAccentForegroundBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
+                    <SolidColorBrush x:Key="BrandAccentFillBrush" Color="{ThemeResource SystemColorWindowColor}" />
+                    <SolidColorBrush x:Key="BrandAccentBorderBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
+                    <SolidColorBrush x:Key="KbdBackgroundBrush" Color="{ThemeResource SystemColorWindowColor}" />
+                    <SolidColorBrush x:Key="KbdBorderBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
+                    <SolidColorBrush x:Key="StatusSuccessDotBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+                    <SolidColorBrush x:Key="StatusErrorDotBrush" Color="{ThemeResource SystemColorHotlightColor}" />
+                </ResourceDictionary>
+            </ResourceDictionary.ThemeDictionaries>
+
+            <Style x:Key="ElevatedCardStyle" TargetType="Border">
+                <Setter Property="CornerRadius" Value="12" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
+                <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
+            </Style>
+
+            <Style x:Key="SubtleNestedCardStyle" TargetType="Border">
+                <Setter Property="CornerRadius" Value="10" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
+                <Setter Property="Background" Value="{ThemeResource LayerFillColorDefaultBrush}" />
+            </Style>
+
+            <Style x:Key="BrandBadgeStyle" TargetType="Border">
+                <Setter Property="CornerRadius" Value="6" />
+                <Setter Property="Padding" Value="8,3" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="BorderBrush" Value="{ThemeResource BrandAccentBorderBrush}" />
+                <Setter Property="Background" Value="{ThemeResource BrandAccentFillBrush}" />
+            </Style>
+
+            <Style x:Key="KeycapBadgeStyle" TargetType="Border">
+                <Setter Property="CornerRadius" Value="6" />
+                <Setter Property="Padding" Value="8,3" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="BorderBrush" Value="{ThemeResource KbdBorderBrush}" />
+                <Setter Property="Background" Value="{ThemeResource KbdBackgroundBrush}" />
+            </Style>
         </ResourceDictionary>
     </Application.Resources>
 </Application>

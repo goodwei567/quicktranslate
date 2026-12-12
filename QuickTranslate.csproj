@@ -19,11 +19,6 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
-    <Version>1.0.0</Version>
-    <Authors>goodwei567</Authors>
-    <Description>Windows selection translator powered by a local Magpie OpenAI-compatible API.</Description>
-    <RepositoryUrl>https://github.com/goodwei567/quicktranslate</RepositoryUrl>
-    <PackageLicenseExpression>MIT</PackageLicenseExpression>
   </PropertyGroup>
 
   <ItemGroup>
@@ -36,12 +31,6 @@
     <Content Include="Assets\StoreLogo.png" />
     <Content Include="Assets\AppIcon.ico" />
     <Content Include="Assets\Wide310x150Logo.scale-200.png" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <Content Update="Assets\**\*"
-             CopyToOutputDirectory="PreserveNewest"
-             CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>
@@ -82,20 +71,9 @@
 
   <!-- Publish Properties -->
   <PropertyGroup>
-    <!-- WinUI XAML binaries must be published as regular runtime assets. -->
-    <PublishReadyToRun>False</PublishReadyToRun>
-    <!-- WinUI 3 does not support IL trimming reliably. -->
-    <PublishTrimmed>False</PublishTrimmed>
+    <PublishReadyToRun Condition="'$(Configuration)' == 'Debug'">False</PublishReadyToRun>
+    <PublishReadyToRun Condition="'$(Configuration)' != 'Debug'">True</PublishReadyToRun>
+    <PublishTrimmed Condition="'$(Configuration)' == 'Debug'">False</PublishTrimmed>
+    <PublishTrimmed Condition="'$(Configuration)' != 'Debug'">True</PublishTrimmed>
   </PropertyGroup>
-
-  <!-- dotnet publish does not copy WinUI XBF/PRI resources for unpackaged apps. -->
-  <Target Name="CopyWinUIResourcesToPublish" AfterTargets="Publish">
-    <ItemGroup>
-      <_WinUIPublishFile Include="$(TargetDir)*.xbf" />
-      <_WinUIPublishFile Include="$(TargetDir)*.pri" />
-    </ItemGroup>
-    <Copy SourceFiles="@(_WinUIPublishFile)"
-          DestinationFolder="$(PublishDir)"
-          SkipUnchangedFiles="true" />
-  </Target>
 </Project>

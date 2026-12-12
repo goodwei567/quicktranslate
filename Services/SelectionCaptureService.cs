@@ -5,7 +5,7 @@ using Windows.Storage.Streams;
 
 namespace QuickTranslate.Services;
 
-public sealed class SelectionCaptureService
+public sealed class SelectionCaptureService : IDisposable
 {
     private const ushort VkControl = 0x11;
     private const ushort VkC = 0x43;
@@ -13,6 +13,9 @@ public sealed class SelectionCaptureService
     private const uint KeyEventKeyUp = 0x0002;
     private static readonly ushort[] CopyBlockingKeys = [0x10, VkControl, 0x12, 0x5B, 0x5C, VkC];
     private readonly SemaphoreSlim _captureGate = new(1, 1);
+    private readonly object _restoredSnapshotLock = new();
+    private ClipboardSnapshot? _lastRestoredSnapshot;
+    private uint _lastRestoredSequence;
 
     public Task<string?> CaptureSelectedTextAsync(CancellationToken cancellationToken = default) =>
         CaptureSelectedTextAsync(GetForegroundWindow(), cancellationToken);
@@ -27,62 +30,83 @@ public sealed class SelectionCaptureService
 
         try
         {
+            ReleaseStaleRestoredSnapshot();
             EnsureSourceWindow(sourceWindow);
             await WaitForShortcutReleaseAsync(sourceWindow, triggerKey, cancellationToken);
             var snapshot = await TrySnapshotClipboardAsync(cancellationToken);
-            await WaitForShortcutReleaseAsync(sourceWindow, triggerKey, cancellationToken);
-
-            var sequenceBeforeCopy = GetClipboardSequenceNumber();
-            if (snapshot?.Sequence != sequenceBeforeCopy)
-            {
-                snapshot = null;
-            }
-
-            SendCopyShortcut();
+            var snapshotTransferred = false;
             uint? capturedSequence = null;
-            using var copyTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            copyTimeout.CancelAfter(TimeSpan.FromSeconds(2));
-
             try
             {
-                while (true)
-                {
-                    copyTimeout.Token.ThrowIfCancellationRequested();
-                    EnsureSourceWindow(sourceWindow);
-                    var sequence = GetClipboardSequenceNumber();
+                await WaitForShortcutReleaseAsync(sourceWindow, triggerKey, cancellationToken);
 
-                    // Never treat pre-existing clipboard data as the result of this copy.
-                    if (sequence != sequenceBeforeCopy)
+                var sequenceBeforeCopy = GetClipboardSequenceNumber();
+                if (snapshot is not null && snapshot.Sequence != sequenceBeforeCopy)
+                {
+                    snapshot.Dispose();
+                    snapshot = null;
+                }
+
+                SendCopyShortcut();
+                using var copyTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                copyTimeout.CancelAfter(TimeSpan.FromSeconds(2));
+
+                try
+                {
+                    while (true)
                     {
-                        try
+                        copyTimeout.Token.ThrowIfCancellationRequested();
+                        EnsureSourceWindow(sourceWindow);
+                        var sequence = GetClipboardSequenceNumber();
+
+                        // Never treat pre-existing clipboard data as the result of this copy.
+                        if (sequence != sequenceBeforeCopy)
                         {
-                            var text = await ReadClipboardTextAsync(copyTimeout.Token);
-                            EnsureSourceWindow(sourceWindow);
-                            if (sequence == GetClipboardSequenceNumber() && !string.IsNullOrWhiteSpace(text))
+                            try
                             {
-                                capturedSequence = sequence;
-                                return text.Trim();
+                                var text = await ReadClipboardTextAsync(copyTimeout.Token);
+                                EnsureSourceWindow(sourceWindow);
+                                if (sequence == GetClipboardSequenceNumber() && !string.IsNullOrWhiteSpace(text))
+                                {
+                                    capturedSequence = sequence;
+                                    return text.Trim();
+                                }
+                            }
+                            catch (COMException)
+                            {
+                                // Another process may briefly hold the clipboard while publishing data.
                             }
                         }
-                        catch (COMException)
-                        {
-                            // Another process may briefly hold the clipboard while publishing data.
-                        }
-                    }
 
-                    await Task.Delay(25, copyTimeout.Token);
+                        await Task.Delay(25, copyTimeout.Token);
+                    }
                 }
-            }
-            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-            {
-                return null;
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    return null;
+                }
             }
             finally
             {
-                if (snapshot is not null && capturedSequence is uint sequence &&
-                    GetClipboardSequenceNumber() == sequence)
+                try
                 {
-                    await TryRestoreClipboardAsync(snapshot, sequence);
+                    if (snapshot is not null && capturedSequence is uint sequence &&
+                        GetClipboardSequenceNumber() == sequence)
+                    {
+                        if (await TryRestoreClipboardAsync(snapshot, sequence) is uint restoredSequence)
+                        {
+                            snapshotTransferred = true;
+                            TrackRestoredSnapshot(snapshot, restoredSequence);
+                        }
+                    }
+                }
+                finally
+                {
+                    if (!snapshotTransferred)
+                    {
+                        snapshot?.Dispose();
+                    }
+                    ReleaseStaleRestoredSnapshot();
                 }
             }
         }
@@ -138,6 +162,8 @@ public sealed class SelectionCaptureService
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromMilliseconds(500));
 
+        var ownedResources = new List<IDisposable>();
+        var ownershipTransferred = false;
         try
         {
             var sequence = GetClipboardSequenceNumber();
@@ -168,6 +194,7 @@ public sealed class SelectionCaptureService
                     var bitmap = await content.GetBitmapAsync().AsTask(timeout.Token);
                     using var stream = await bitmap.OpenReadAsync().AsTask(timeout.Token);
                     var copy = await CloneStreamAsync(stream, timeout.Token);
+                    ownedResources.Add(copy);
                     package.SetBitmap(RandomAccessStreamReference.CreateFromStream(copy));
                 }
                 else if (format == StandardDataFormats.StorageItems)
@@ -187,8 +214,13 @@ public sealed class SelectionCaptureService
                     var data = await content.GetDataAsync(format).AsTask(timeout.Token);
                     if (data is IRandomAccessStream stream)
                     {
-                        // Materialize custom data before the original clipboard owner is replaced.
-                        package.SetData(format, await CloneStreamAsync(stream, timeout.Token));
+                        using (stream)
+                        {
+                            // Materialize custom data before the original clipboard owner is replaced.
+                            var copy = await CloneStreamAsync(stream, timeout.Token);
+                            ownedResources.Add(copy);
+                            package.SetData(format, copy);
+                        }
                     }
                     else if (data is string)
                     {
@@ -201,9 +233,14 @@ public sealed class SelectionCaptureService
                 }
             }
 
-            return sequence == GetClipboardSequenceNumber()
-                ? new ClipboardSnapshot(sequence, package, formats.Length == 0)
-                : null;
+            if (sequence != GetClipboardSequenceNumber())
+            {
+                return null;
+            }
+
+            var snapshot = new ClipboardSnapshot(sequence, package, formats.Length == 0, ownedResources);
+            ownershipTransferred = true;
+            return snapshot;
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -213,6 +250,16 @@ public sealed class SelectionCaptureService
         {
             // Do not restore a partial snapshot and discard rich text, images, or files.
             return null;
+        }
+        finally
+        {
+            if (!ownershipTransferred)
+            {
+                foreach (var resource in ownedResources)
+                {
+                    resource.Dispose();
+                }
+            }
         }
     }
 
@@ -233,13 +280,13 @@ public sealed class SelectionCaptureService
         }
     }
 
-    private static async Task TryRestoreClipboardAsync(ClipboardSnapshot snapshot, uint capturedSequence)
+    private static async Task<uint?> TryRestoreClipboardAsync(ClipboardSnapshot snapshot, uint capturedSequence)
     {
         for (var attempt = 0; attempt < 5; attempt++)
         {
             if (GetClipboardSequenceNumber() != capturedSequence)
             {
-                return;
+                return null;
             }
 
             try
@@ -247,12 +294,11 @@ public sealed class SelectionCaptureService
                 if (snapshot.IsEmpty)
                 {
                     Clipboard.Clear();
+                    return null;
                 }
-                else
-                {
-                    Clipboard.SetContent(snapshot.Package);
-                }
-                return;
+
+                Clipboard.SetContent(snapshot.Package);
+                return GetClipboardSequenceNumber();
             }
             catch (COMException)
             {
@@ -260,6 +306,50 @@ public sealed class SelectionCaptureService
                 await Task.Delay(20);
             }
         }
+
+        return null;
+    }
+
+    private void TrackRestoredSnapshot(ClipboardSnapshot snapshot, uint restoredSequence)
+    {
+        ClipboardSnapshot? previous;
+        lock (_restoredSnapshotLock)
+        {
+            previous = _lastRestoredSnapshot;
+            _lastRestoredSnapshot = snapshot;
+            _lastRestoredSequence = restoredSequence;
+        }
+
+        previous?.Dispose();
+    }
+
+    private void ReleaseStaleRestoredSnapshot()
+    {
+        ClipboardSnapshot? stale = null;
+        lock (_restoredSnapshotLock)
+        {
+            if (_lastRestoredSnapshot is not null && GetClipboardSequenceNumber() != _lastRestoredSequence)
+            {
+                stale = _lastRestoredSnapshot;
+                _lastRestoredSnapshot = null;
+                _lastRestoredSequence = 0;
+            }
+        }
+
+        stale?.Dispose();
+    }
+
+    public void Dispose()
+    {
+        ClipboardSnapshot? snapshot;
+        lock (_restoredSnapshotLock)
+        {
+            snapshot = _lastRestoredSnapshot;
+            _lastRestoredSnapshot = null;
+            _lastRestoredSequence = 0;
+        }
+
+        snapshot?.Dispose();
     }
 
     private static void SendCopyShortcut()
@@ -294,7 +384,32 @@ public sealed class SelectionCaptureService
         }
     };
 
-    internal sealed record ClipboardSnapshot(uint Sequence, DataPackage Package, bool IsEmpty);
+    internal sealed class ClipboardSnapshot(
+        uint sequence,
+        DataPackage package,
+        bool isEmpty,
+        IReadOnlyList<IDisposable> ownedResources) : IDisposable
+    {
+        private bool _disposed;
+
+        public uint Sequence { get; } = sequence;
+        public DataPackage Package { get; } = package;
+        public bool IsEmpty { get; } = isEmpty;
+
+        public void Dispose()
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            foreach (var resource in ownedResources)
+            {
+                resource.Dispose();
+            }
+        }
+    }
 
     [DllImport("user32.dll")]
     private static extern IntPtr GetForegroundWindow();

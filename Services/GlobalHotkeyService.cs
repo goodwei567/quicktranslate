@@ -4,10 +4,14 @@ using QuickTranslate.Models;
 
 namespace QuickTranslate.Services;
 
+public enum HotkeyAction
+{
+    Selection,
+    Screenshot
+}
+
 public sealed class GlobalHotkeyService : IDisposable
 {
-    private const int FirstHotkeyId = 0x514;
-    private const int SecondHotkeyId = 0x515;
     private const uint ModNoRepeat = 0x4000;
     private const uint WmHotkey = 0x0312;
     private const uint WmQuit = 0x0012;
@@ -15,20 +19,22 @@ public sealed class GlobalHotkeyService : IDisposable
 
     private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly ConcurrentQueue<ChangeRequest> _changes = new();
+    private readonly HotkeySlot _selectionSlot = new(0x514, 0x515, HotkeyGesture.Default);
+    private readonly HotkeySlot _screenshotSlot = new(0x516, 0x517, HotkeyGesture.DefaultScreenshot);
     private Thread? _thread;
     private uint _threadId;
-    private int _registeredHotkeyId;
-    private volatile bool _registered;
     private volatile bool _disposed;
-    private HotkeyGesture _currentHotkey = HotkeyGesture.Default;
 
     public event EventHandler<HotkeyPressedEventArgs>? HotkeyPressed;
 
-    public bool IsRegistered => _registered;
-    public HotkeyGesture CurrentHotkey => _currentHotkey;
+    public bool IsRegistered => _selectionSlot.IsRegistered;
+    public bool IsSelectionRegistered => _selectionSlot.IsRegistered;
+    public bool IsScreenshotRegistered => _screenshotSlot.IsRegistered;
+    public HotkeyGesture CurrentHotkey => _selectionSlot.CurrentHotkey;
+    public HotkeyGesture CurrentScreenshotHotkey => _screenshotSlot.CurrentHotkey;
     public int LastErrorCode { get; private set; }
 
-    public void Start(HotkeyGesture? hotkey = null)
+    public void Start(HotkeyGesture? selectionHotkey = null, HotkeyGesture? screenshotHotkey = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (_thread is not null)
@@ -36,11 +42,27 @@ public sealed class GlobalHotkeyService : IDisposable
             return;
         }
 
-        _currentHotkey = hotkey ?? HotkeyGesture.Default;
-        if (_currentHotkey.ValidationError is { } error)
+        var selection = selectionHotkey ?? HotkeyGesture.Default;
+        if (selection.ValidationError is { } selectionError)
         {
-            throw new ArgumentException(error, nameof(hotkey));
+            throw new ArgumentException(selectionError, nameof(selectionHotkey));
         }
+
+        var screenshot = screenshotHotkey ??
+            (HotkeyGesture.DefaultScreenshot != selection
+                ? HotkeyGesture.DefaultScreenshot
+                : new HotkeyGesture(HotkeyGesture.Control | HotkeyGesture.Shift, 0x58));
+        if (screenshot.ValidationError is { } screenshotError)
+        {
+            throw new ArgumentException(screenshotError, nameof(screenshotHotkey));
+        }
+        if (selection == screenshot)
+        {
+            throw new ArgumentException("划词快捷键和截图快捷键不能相同。", nameof(screenshotHotkey));
+        }
+
+        _selectionSlot.CurrentHotkey = selection;
+        _screenshotSlot.CurrentHotkey = screenshot;
 
         _thread = new Thread(HotkeyLoop)
         {
@@ -54,20 +76,30 @@ public sealed class GlobalHotkeyService : IDisposable
         }
     }
 
-    public Task ChangeAsync(HotkeyGesture hotkey)
+    public Task ChangeAsync(HotkeyGesture selectionHotkey, HotkeyGesture? screenshotHotkey = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (hotkey.ValidationError is { } error)
+        var screenshot = screenshotHotkey ?? _screenshotSlot.CurrentHotkey;
+        if (selectionHotkey.ValidationError is { } selectionError)
         {
-            throw new ArgumentException(error, nameof(hotkey));
+            throw new ArgumentException(selectionError, nameof(selectionHotkey));
+        }
+        if (screenshot.ValidationError is { } screenshotError)
+        {
+            throw new ArgumentException(screenshotError, nameof(screenshotHotkey));
+        }
+        if (selectionHotkey == screenshot)
+        {
+            throw new ArgumentException("划词快捷键和截图快捷键不能相同。", nameof(screenshotHotkey));
         }
 
-        Start();
+        Start(selectionHotkey, screenshot);
         if (_thread is not { IsAlive: true })
         {
             throw new InvalidOperationException("全局快捷键服务已停止，请重启应用。");
         }
-        var request = new ChangeRequest(hotkey);
+
+        var request = new ChangeRequest(selectionHotkey, screenshot);
         _changes.Enqueue(request);
         if (!PostThreadMessage(_threadId, WmChangeHotkey, IntPtr.Zero, IntPtr.Zero))
         {
@@ -83,16 +115,25 @@ public sealed class GlobalHotkeyService : IDisposable
             _threadId = GetCurrentThreadId();
             // Create the message queue before accepting update or shutdown messages.
             PeekMessage(out _, IntPtr.Zero, 0, 0, 0);
-            TryRegisterHotkey(_currentHotkey);
+            TryRegisterSlot(_selectionSlot, _selectionSlot.CurrentHotkey);
+            TryRegisterSlot(_screenshotSlot, _screenshotSlot.CurrentHotkey);
             _ready.TrySetResult();
 
             // Keep running after a conflict so a different shortcut can be chosen in settings.
             while (GetMessage(out var message, IntPtr.Zero, 0, 0) > 0)
             {
-                if (message.message == WmHotkey && _registered && message.wParam.ToInt32() == _registeredHotkeyId)
+                if (message.message == WmHotkey)
                 {
+                    var hotkeyId = message.wParam.ToInt32();
                     var triggerKey = (uint)((message.lParam.ToInt64() >> 16) & 0xFFFF);
-                    HotkeyPressed?.Invoke(this, new HotkeyPressedEventArgs(GetForegroundWindow(), triggerKey));
+                    if (_selectionSlot.IsRegistered && hotkeyId == _selectionSlot.RegisteredId)
+                    {
+                        HotkeyPressed?.Invoke(this, new HotkeyPressedEventArgs(HotkeyAction.Selection, GetForegroundWindow(), triggerKey));
+                    }
+                    else if (_screenshotSlot.IsRegistered && hotkeyId == _screenshotSlot.RegisteredId)
+                    {
+                        HotkeyPressed?.Invoke(this, new HotkeyPressedEventArgs(HotkeyAction.Screenshot, GetForegroundWindow(), triggerKey));
+                    }
                 }
                 else if (message.message == WmChangeHotkey)
                 {
@@ -103,14 +144,13 @@ public sealed class GlobalHotkeyService : IDisposable
                             continue;
                         }
 
-                        if (TryRegisterHotkey(request.Hotkey))
+                        if (TryApplyChange(request.SelectionHotkey, request.ScreenshotHotkey, out var errorMessage))
                         {
                             request.Completion.TrySetResult();
                         }
                         else
                         {
-                            request.Completion.TrySetException(new InvalidOperationException(
-                                $"无法注册 {request.Hotkey.DisplayText}，该组合可能被其他程序占用或由系统保留（Win32 错误：{LastErrorCode}）。原快捷键保持不变。"));
+                            request.Completion.TrySetException(new InvalidOperationException(errorMessage));
                         }
                     }
                 }
@@ -122,11 +162,8 @@ public sealed class GlobalHotkeyService : IDisposable
         }
         finally
         {
-            if (_registered)
-            {
-                UnregisterHotKey(IntPtr.Zero, _registeredHotkeyId);
-            }
-            _registered = false;
+            UnregisterSlot(_selectionSlot);
+            UnregisterSlot(_screenshotSlot);
             while (_changes.TryDequeue(out var request))
             {
                 request.Completion.TrySetException(new InvalidOperationException("全局快捷键服务已停止，请重启应用。"));
@@ -134,31 +171,100 @@ public sealed class GlobalHotkeyService : IDisposable
         }
     }
 
-    private bool TryRegisterHotkey(HotkeyGesture hotkey)
+    private bool TryApplyChange(HotkeyGesture selectionHotkey, HotkeyGesture screenshotHotkey, out string errorMessage)
     {
-        if (_registered && hotkey == _currentHotkey)
+        var previousSelection = _selectionSlot.CurrentHotkey;
+        var previousSelectionRegistered = _selectionSlot.IsRegistered;
+        var previousScreenshot = _screenshotSlot.CurrentHotkey;
+        var previousScreenshotRegistered = _screenshotSlot.IsRegistered;
+
+        // Release a slot temporarily when swapping shortcuts so our own old registration does not block the new one.
+        var selectionCollidesWithOldScreenshot = previousScreenshotRegistered && selectionHotkey == previousScreenshot;
+        var screenshotCollidesWithOldSelection = previousSelectionRegistered && screenshotHotkey == previousSelection;
+
+        if (selectionCollidesWithOldScreenshot)
+        {
+            UnregisterSlot(_screenshotSlot);
+        }
+        if (screenshotCollidesWithOldSelection)
+        {
+            UnregisterSlot(_selectionSlot);
+        }
+
+        if (!TryRegisterSlot(_selectionSlot, selectionHotkey))
+        {
+            var code = LastErrorCode;
+            RestorePreviousSlots(previousSelection, previousSelectionRegistered, previousScreenshot, previousScreenshotRegistered);
+            errorMessage = $"无法注册划词快捷键 {selectionHotkey.DisplayText}，该组合可能被其他程序占用或由系统保留（Win32 错误：{code}）。原快捷键保持不变。";
+            return false;
+        }
+
+        if (!TryRegisterSlot(_screenshotSlot, screenshotHotkey))
+        {
+            var code = LastErrorCode;
+            RestorePreviousSlots(previousSelection, previousSelectionRegistered, previousScreenshot, previousScreenshotRegistered);
+            errorMessage = $"无法注册截图快捷键 {screenshotHotkey.DisplayText}，该组合可能被其他程序占用或由系统保留（Win32 错误：{code}）。原快捷键保持不变。";
+            return false;
+        }
+
+        errorMessage = string.Empty;
+        return true;
+    }
+
+    private void RestorePreviousSlots(
+        HotkeyGesture previousSelection,
+        bool previousSelectionRegistered,
+        HotkeyGesture previousScreenshot,
+        bool previousScreenshotRegistered)
+    {
+        UnregisterSlot(_selectionSlot);
+        UnregisterSlot(_screenshotSlot);
+        _selectionSlot.CurrentHotkey = previousSelection;
+        _screenshotSlot.CurrentHotkey = previousScreenshot;
+        if (previousSelectionRegistered)
+        {
+            TryRegisterSlot(_selectionSlot, previousSelection);
+        }
+        if (previousScreenshotRegistered)
+        {
+            TryRegisterSlot(_screenshotSlot, previousScreenshot);
+        }
+    }
+
+    private bool TryRegisterSlot(HotkeySlot slot, HotkeyGesture hotkey)
+    {
+        if (slot.IsRegistered && hotkey == slot.CurrentHotkey)
         {
             LastErrorCode = 0;
             return true;
         }
 
         // Register the replacement first; a conflict must not disable the working shortcut.
-        var candidateId = _registeredHotkeyId == FirstHotkeyId ? SecondHotkeyId : FirstHotkeyId;
+        var candidateId = slot.RegisteredId == slot.FirstId ? slot.SecondId : slot.FirstId;
         if (!RegisterHotKey(IntPtr.Zero, candidateId, hotkey.Modifiers | ModNoRepeat, hotkey.VirtualKey))
         {
             LastErrorCode = Marshal.GetLastWin32Error();
             return false;
         }
 
-        if (_registered)
+        if (slot.IsRegistered)
         {
-            UnregisterHotKey(IntPtr.Zero, _registeredHotkeyId);
+            UnregisterHotKey(IntPtr.Zero, slot.RegisteredId);
         }
-        _registeredHotkeyId = candidateId;
-        _currentHotkey = hotkey;
+        slot.RegisteredId = candidateId;
+        slot.CurrentHotkey = hotkey;
+        slot.IsRegistered = true;
         LastErrorCode = 0;
-        _registered = true;
         return true;
+    }
+
+    private static void UnregisterSlot(HotkeySlot slot)
+    {
+        if (slot.IsRegistered)
+        {
+            UnregisterHotKey(IntPtr.Zero, slot.RegisteredId);
+            slot.IsRegistered = false;
+        }
     }
 
     public void Dispose()
@@ -179,7 +285,16 @@ public sealed class GlobalHotkeyService : IDisposable
         }
     }
 
-    private sealed record ChangeRequest(HotkeyGesture Hotkey)
+    private sealed class HotkeySlot(int firstId, int secondId, HotkeyGesture initialHotkey)
+    {
+        public int FirstId { get; } = firstId;
+        public int SecondId { get; } = secondId;
+        public int RegisteredId { get; set; }
+        public volatile bool IsRegistered;
+        public HotkeyGesture CurrentHotkey { get; set; } = initialHotkey;
+    }
+
+    private sealed record ChangeRequest(HotkeyGesture SelectionHotkey, HotkeyGesture ScreenshotHotkey)
     {
         public TaskCompletionSource Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
@@ -218,8 +333,9 @@ public sealed class GlobalHotkeyService : IDisposable
     }
 }
 
-public sealed class HotkeyPressedEventArgs(IntPtr foregroundWindow, uint triggerKey = 0x54) : EventArgs
+public sealed class HotkeyPressedEventArgs(HotkeyAction action, IntPtr foregroundWindow, uint triggerKey = 0x54) : EventArgs
 {
+    public HotkeyAction Action { get; } = action;
     public IntPtr ForegroundWindow { get; } = foregroundWindow;
     public uint TriggerKey { get; } = triggerKey;
 }

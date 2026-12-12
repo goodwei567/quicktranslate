@@ -9,27 +9,36 @@
     Title="QuickTranslate"
     mc:Ignorable="d">
     <Window.SystemBackdrop>
-        <MicaBackdrop />
+        <MicaBackdrop Kind="BaseAlt" />
     </Window.SystemBackdrop>
 
-    <Grid>
+    <Grid x:Name="ShellRootGrid" Background="Transparent" ActualThemeChanged="ShellRootGrid_ActualThemeChanged">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <TitleBar x:Name="AppTitleBar" Title="QuickTranslate">
+        <TitleBar x:Name="AppTitleBar" Title="QuickTranslate" Subtitle="本地 AI 划词与截图助手">
             <TitleBar.IconSource>
-                <ImageIconSource ImageSource="Assets/AppIcon.ico" />
+                <ImageIconSource ImageSource="Assets/Square44x44Logo.targetsize-24_altform-unplated.png" />
             </TitleBar.IconSource>
         </TitleBar>
 
         <NavigationView x:Name="ShellNavigation" Grid.Row="1" PaneDisplayMode="Top"
+                        Background="Transparent"
                         IsSettingsVisible="False" IsPaneToggleButtonVisible="False" IsBackButtonVisible="Collapsed"
                         SelectionChanged="ShellNavigation_SelectionChanged">
             <NavigationView.MenuItems>
-                <NavigationViewItem x:Name="WorkbenchNavigationItem" Content="工作台" Icon="Edit" Tag="workbench" />
-                <NavigationViewItem x:Name="SettingsNavigationItem" Content="设置" Icon="Setting" Tag="settings" />
+                <NavigationViewItem x:Name="WorkbenchNavigationItem" Content="工作台" Tag="workbench">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE8C1;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem x:Name="SettingsNavigationItem" Content="设置" Tag="settings">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE713;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
             </NavigationView.MenuItems>
             <Frame x:Name="RootFrame" CacheSize="2" />
         </NavigationView>

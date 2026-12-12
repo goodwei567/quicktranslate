@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.WindowsRuntime;
 using Microsoft.UI;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Input;
@@ -8,10 +9,12 @@ using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media.Imaging;
 using QuickTranslate.Models;
 using QuickTranslate.Services;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Graphics;
+using Windows.Storage.Streams;
 using Windows.UI.Core;
 using WinRT.Interop;
 using VirtualKey = Windows.System.VirtualKey;
@@ -31,6 +34,10 @@ public sealed partial class TranslationWindow : Window
     private Task<string?>? _translationTask;
     private string _original = string.Empty;
     private string _translation = string.Empty;
+    private byte[]? _sourceImagePng;
+    private int _sourceImageWidth;
+    private int _sourceImageHeight;
+    private bool _isScreenshotMode;
     private bool _initialized;
     private bool _isTranslating = true;
     private bool _isAnswering;
@@ -38,6 +45,10 @@ public sealed partial class TranslationWindow : Window
     private bool _originalExpanded;
     private long _compositionEndedAt = -80;
     private int _languageRevision;
+
+    private bool HasSourceContent => _isScreenshotMode
+        ? _sourceImagePng is { Length: > 0 }
+        : !string.IsNullOrEmpty(_original);
 
     public CancellationToken LifetimeToken { get; }
     public Task PendingRequest => _pendingRequest;
@@ -51,10 +62,11 @@ public sealed partial class TranslationWindow : Window
     public event EventHandler? TranslationStateChanged;
 
     public TranslationWindow(AppSettings settings, MagpieTranslationService translator, Task? previousRequest = null,
-        IntPtr sourceWindow = default)
+        IntPtr sourceWindow = default, PointInt32? anchorPoint = null, bool isScreenshot = false)
     {
         _translator = translator;
         _targetLanguage = App.Current.TargetLanguage;
+        _isScreenshotMode = isScreenshot;
         _settings = new AppSettings
         {
             MagpieBaseUrl = settings.MagpieBaseUrl,
@@ -62,7 +74,9 @@ public sealed partial class TranslationWindow : Window
             TargetLanguage = _targetLanguage.CurrentLanguage,
             TaskPrompt = settings.TaskPrompt,
             HotkeyModifiers = settings.HotkeyModifiers,
-            HotkeyVirtualKey = settings.HotkeyVirtualKey
+            HotkeyVirtualKey = settings.HotkeyVirtualKey,
+            ScreenshotHotkeyModifiers = settings.ScreenshotHotkeyModifiers,
+            ScreenshotHotkeyVirtualKey = settings.ScreenshotHotkeyVirtualKey
         };
         _pendingRequest = previousRequest ?? Task.CompletedTask;
         LifetimeToken = _lifetimeCancellation.Token;
@@ -84,7 +98,7 @@ public sealed partial class TranslationWindow : Window
         _initialized = true;
         UpdateTaskPresentation();
         ApplyCaptionColors();
-        PlaceAtTopRight(sourceWindow);
+        PlaceAtTopRight(sourceWindow, anchorPoint);
         AppWindow.Changed += AppWindow_Changed;
         _themeSettings.Changed += ThemeSettings_Changed;
         _targetLanguage.Changed += TargetLanguage_Changed;
@@ -94,9 +108,12 @@ public sealed partial class TranslationWindow : Window
 
     private void UpdateTaskPresentation()
     {
-        var title = ActionName == "处理" ? "划词助手" : $"划词{ActionName}";
+        var prefix = _isScreenshotMode ? "截图" : "划词";
+        var title = ActionName == "处理" ? $"{prefix}助手" : $"{prefix}{ActionName}";
         Title = $"{title} - QuickTranslate";
         PopupTitleBar.Title = title;
+        PopupTitleIcon.Glyph = _isScreenshotMode ? "\uE7A8" : "\uE8C1";
+        SourceHeadingTextBlock.Text = _isScreenshotMode ? "截图" : "原文";
         LanguageCaptionTextBlock.Text = ActionName == "翻译" ? "译为" : "回答语言";
         ResultHeadingTextBlock.Text = ResultLabel;
         CopyButton.Label = $"复制{ResultLabel}";
@@ -126,7 +143,7 @@ public sealed partial class TranslationWindow : Window
         _settings.ModelId = updated.ModelId;
         _settings.MagpieBaseUrl = updated.MagpieBaseUrl;
         UpdateTaskPresentation();
-        RestartProcessing("任务或模型已更新，请在新结果显示后重新发送。");
+        RestartProcessing();
     }
 
     private void TargetLanguageComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -158,10 +175,10 @@ public sealed partial class TranslationWindow : Window
 
         _settings.TargetLanguage = _targetLanguage.CurrentLanguage;
         TargetLanguageComboBox.SelectedItem = _targetLanguage.CurrentLanguage;
-        RestartProcessing("目标语言已切换，请在新结果显示后重新发送。");
+        RestartProcessing();
     }
 
-    private void RestartProcessing(string cancellationMessage)
+    private void RestartProcessing()
     {
         _languageRevision++;
         var previousCancellation = _languageCancellation;
@@ -170,15 +187,29 @@ public sealed partial class TranslationWindow : Window
         previousCancellation.Dispose();
         _translationTask = null;
         _isAnswering = false;
-        foreach (var turn in _conversation.Where(turn => turn.IsPending))
+
+        var pendingQuestion = _conversation.LastOrDefault(turn => turn.IsPending)?.Question;
+        _conversation.Clear();
+        ConversationHeading.Visibility = Visibility.Collapsed;
+        LatestButton.Visibility = Visibility.Collapsed;
+        if (!string.IsNullOrWhiteSpace(pendingQuestion) && string.IsNullOrWhiteSpace(QuestionTextBox.Text))
         {
-            turn.Fail(cancellationMessage);
+            QuestionTextBox.Text = pendingQuestion;
         }
 
-        if (!string.IsNullOrEmpty(_original))
+        if (_isScreenshotMode && _sourceImagePng is { Length: > 0 })
+        {
+            _ = TranslateImageAsync(_sourceImagePng, _sourceImageWidth, _sourceImageHeight);
+            BodyScroller.ChangeView(null, 0, null, true);
+        }
+        else if (!string.IsNullOrEmpty(_original))
         {
             _ = TranslateAsync(_original);
             BodyScroller.ChangeView(null, 0, null, true);
+        }
+        else
+        {
+            UpdateComposerState();
         }
     }
 
@@ -189,7 +220,9 @@ public sealed partial class TranslationWindow : Window
         TargetLanguage = _settings.TargetLanguage,
         TaskPrompt = _settings.TaskPrompt,
         HotkeyModifiers = _settings.HotkeyModifiers,
-        HotkeyVirtualKey = _settings.HotkeyVirtualKey
+        HotkeyVirtualKey = _settings.HotkeyVirtualKey,
+        ScreenshotHotkeyModifiers = _settings.ScreenshotHotkeyModifiers,
+        ScreenshotHotkeyVirtualKey = _settings.ScreenshotHotkeyVirtualKey
     };
 
     public void ShowWithoutActivation()
@@ -211,8 +244,17 @@ public sealed partial class TranslationWindow : Window
             return;
         }
 
+        _isScreenshotMode = false;
+        _sourceImagePng = null;
+        _sourceImageWidth = 0;
+        _sourceImageHeight = 0;
         _original = original;
         _translation = string.Empty;
+        _originalExpanded = false;
+        OriginalTextBlock.MaxLines = 3;
+        OriginalTextBlock.Visibility = Visibility.Visible;
+        ScreenshotPreviewBorder.Visibility = Visibility.Collapsed;
+        ScreenshotPreviewImage.Source = null;
         TranslationTextBlock.Text = string.Empty;
         OriginalTextBlock.Text = original;
         CharacterCountTextBlock.Text = $"{original.Length:N0} 字符";
@@ -226,8 +268,71 @@ public sealed partial class TranslationWindow : Window
         CopyButton.IsEnabled = false;
         LastError = null;
         _isTranslating = true;
-        UpdateComposerState();
+        UpdateTaskPresentation();
         TranslationStateChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    public void SetSourceScreenshot(byte[] pngBytes, int width, int height)
+    {
+        if (IsClosed)
+        {
+            return;
+        }
+
+        var shouldReloadPreview = !ReferenceEquals(_sourceImagePng, pngBytes) || ScreenshotPreviewImage.Source is null;
+        _isScreenshotMode = true;
+        _sourceImagePng = pngBytes;
+        _sourceImageWidth = width;
+        _sourceImageHeight = height;
+        _original = $"[截图 {width} × {height}]";
+        _translation = string.Empty;
+        _originalExpanded = false;
+        OriginalTextBlock.Visibility = Visibility.Collapsed;
+        ScreenshotPreviewBorder.Visibility = Visibility.Visible;
+        ScreenshotPreviewImage.MaxHeight = 140;
+        ExpandOriginalButton.Content = "放大";
+        ExpandOriginalButton.Visibility = width > 240 || height > 140 ? Visibility.Visible : Visibility.Collapsed;
+        CharacterCountTextBlock.Text = $"{width} × {height} px";
+        TranslationTextBlock.Text = string.Empty;
+        LoadingTextBlock.Text = $"识别并{ActionName}中…";
+        LoadingHintTextBlock.Text = $"正在通过 Magpie 识别截图内容并{ActionName}，你也可以先写下想问的问题。";
+        LoadingPanel.Visibility = Visibility.Visible;
+        TranslationProgressRing.IsActive = true;
+        TranslationTextBlock.Visibility = Visibility.Collapsed;
+        TranslationErrorBar.IsOpen = false;
+        RetryTranslationButton.Visibility = Visibility.Collapsed;
+        CopyButton.IsEnabled = false;
+        LastError = null;
+        _isTranslating = true;
+        UpdateTaskPresentation();
+        if (shouldReloadPreview)
+        {
+            _ = LoadScreenshotPreviewAsync(pngBytes);
+        }
+        TranslationStateChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private async Task LoadScreenshotPreviewAsync(byte[] pngBytes)
+    {
+        try
+        {
+            using var stream = new InMemoryRandomAccessStream();
+            await stream.WriteAsync(pngBytes.AsBuffer()).AsTask(LifetimeToken);
+            stream.Seek(0);
+            var bitmap = new BitmapImage();
+            await bitmap.SetSourceAsync(stream).AsTask(LifetimeToken);
+            if (!IsClosed && ReferenceEquals(_sourceImagePng, pngBytes))
+            {
+                ScreenshotPreviewImage.Source = bitmap;
+            }
+        }
+        catch (OperationCanceledException) when (IsClosed)
+        {
+        }
+        catch (Exception)
+        {
+            // Preview failure should not prevent image translation from completing.
+        }
     }
 
     public void ShowCaptureError(string error)
@@ -237,8 +342,10 @@ public sealed partial class TranslationWindow : Window
             return;
         }
 
-        OriginalTextBlock.Text = "没有读取到选中文字";
-        ShowTranslationError("未能读取选区", error);
+        OriginalTextBlock.Visibility = Visibility.Visible;
+        ScreenshotPreviewBorder.Visibility = Visibility.Collapsed;
+        OriginalTextBlock.Text = _isScreenshotMode ? "未能获取截图内容" : "没有读取到选中文字";
+        ShowTranslationError(_isScreenshotMode ? "未能完成截图" : "未能读取选区", error);
     }
 
     public Task<string?> TranslateAsync(string original, CancellationToken cancellationToken = default)
@@ -254,14 +361,37 @@ public sealed partial class TranslationWindow : Window
 
         SetSourceText(original);
         var previousRequest = _pendingRequest;
-        _translationTask = TranslateCoreAsync(original, SnapshotSettings(), previousRequest, _languageRevision,
-            _languageCancellation.Token, cancellationToken);
+        var settings = SnapshotSettings();
+        _translationTask = TranslateCoreAsync(
+            token => _translator.TranslateAsync(original, settings, token),
+            previousRequest, _languageRevision, _languageCancellation.Token, cancellationToken);
         // Preserve the inherited request even if this window closes while waiting for it.
         _pendingRequest = previousRequest.IsCompleted ? _translationTask : Task.WhenAll(previousRequest, _translationTask);
         return _translationTask;
     }
 
-    private async Task<string?> TranslateCoreAsync(string original, AppSettings settings, Task previousRequest,
+    public Task<string?> TranslateImageAsync(byte[] pngBytes, int width, int height, CancellationToken cancellationToken = default)
+    {
+        if (IsClosed)
+        {
+            return Task.FromResult<string?>(null);
+        }
+        if (_translationTask is { IsCompleted: false })
+        {
+            return _translationTask;
+        }
+
+        SetSourceScreenshot(pngBytes, width, height);
+        var previousRequest = _pendingRequest;
+        var settings = SnapshotSettings();
+        _translationTask = TranslateCoreAsync(
+            token => _translator.TranslateImageAsync(pngBytes, settings, token),
+            previousRequest, _languageRevision, _languageCancellation.Token, cancellationToken);
+        _pendingRequest = previousRequest.IsCompleted ? _translationTask : Task.WhenAll(previousRequest, _translationTask);
+        return _translationTask;
+    }
+
+    private async Task<string?> TranslateCoreAsync(Func<CancellationToken, Task<string>> executeRequest, Task previousRequest,
         int revision, CancellationToken languageToken, CancellationToken cancellationToken)
     {
         using var requestCancellation = CancellationTokenSource.CreateLinkedTokenSource(LifetimeToken, languageToken, cancellationToken);
@@ -279,7 +409,7 @@ public sealed partial class TranslationWindow : Window
             }
 
             token.ThrowIfCancellationRequested();
-            var result = await _translator.TranslateAsync(original, settings, token);
+            var result = await executeRequest(token);
             token.ThrowIfCancellationRequested();
             _translation = result;
             TranslationTextBlock.Text = result;
@@ -293,7 +423,9 @@ public sealed partial class TranslationWindow : Window
         }
         catch (OperationCanceledException)
         {
-            ShowTranslationError($"{ActionName}已取消", "可以点击重试，或重新选择文字后按快捷键。");
+            ShowTranslationError($"{ActionName}已取消", _isScreenshotMode
+                ? "可以点击重试，或重新按截图快捷键框选区域。"
+                : "可以点击重试，或重新选择文字后按快捷键。");
             return null;
         }
         catch (Exception ex)
@@ -326,12 +458,22 @@ public sealed partial class TranslationWindow : Window
         TranslationErrorBar.Title = title;
         TranslationErrorBar.Message = error;
         TranslationErrorBar.IsOpen = true;
-        RetryTranslationButton.Visibility = string.IsNullOrEmpty(_original) ? Visibility.Collapsed : Visibility.Visible;
+        RetryTranslationButton.Visibility = HasSourceContent ? Visibility.Visible : Visibility.Collapsed;
         UpdateComposerState();
         TranslationStateChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    private async void RetryTranslationButton_Click(object sender, RoutedEventArgs e) => await TranslateAsync(_original);
+    private async void RetryTranslationButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isScreenshotMode && _sourceImagePng is { Length: > 0 })
+        {
+            await TranslateImageAsync(_sourceImagePng, _sourceImageWidth, _sourceImageHeight);
+        }
+        else
+        {
+            await TranslateAsync(_original);
+        }
+    }
 
     private async void CopyButton_Click(object sender, RoutedEventArgs e)
     {
@@ -340,8 +482,10 @@ public sealed partial class TranslationWindow : Window
             var package = new DataPackage();
             package.SetText(_translation);
             Clipboard.SetContent(package);
+            CopyButton.Icon = new SymbolIcon(Symbol.Accept);
             ComposerStatusTextBlock.Text = $"已复制{ResultLabel}";
             await Task.Delay(1600, LifetimeToken);
+            CopyButton.Icon = new SymbolIcon(Symbol.Copy);
             UpdateComposerState();
         }
         catch (OperationCanceledException) when (IsClosed)
@@ -388,7 +532,9 @@ public sealed partial class TranslationWindow : Window
             var history = string.Join("\n\n", _conversation.TakeWhile(entry => entry != turn)
                 .Where(entry => !entry.IsPending && !string.IsNullOrEmpty(entry.Answer))
                 .Select(entry => $"你：{entry.Question}\n\n助手：{entry.Answer}"));
-            var answer = await _translator.AskAsync(_original, _translation, history, turn.Question, SnapshotSettings(), token);
+            var answer = _isScreenshotMode && _sourceImagePng is { Length: > 0 }
+                ? await _translator.AskAboutImageAsync(_sourceImagePng, _translation, history, turn.Question, SnapshotSettings(), token)
+                : await _translator.AskAsync(_original, _translation, history, turn.Question, SnapshotSettings(), token);
             token.ThrowIfCancellationRequested();
             var readingOffset = BodyScroller.VerticalOffset;
             turn.Complete(answer);
@@ -440,15 +586,15 @@ public sealed partial class TranslationWindow : Window
             return;
         }
 
-        QuestionTextBox.IsEnabled = !string.IsNullOrEmpty(_original);
+        QuestionTextBox.IsEnabled = HasSourceContent;
         AskButton.IsEnabled = !_isTranslating && !_isAnswering && !string.IsNullOrEmpty(_translation) &&
             !string.IsNullOrWhiteSpace(QuestionTextBox.Text);
-        ComposerStatusTextBlock.Text = string.IsNullOrEmpty(_original)
-            ? LastError is null ? "读取选区中" : "请重新划词后按快捷键"
+        ComposerStatusTextBlock.Text = !HasSourceContent
+            ? LastError is null ? (_isScreenshotMode ? "等待截图" : "读取选区中") : (_isScreenshotMode ? "请重新按截图快捷键" : "请重新划词后按快捷键")
             : _isTranslating ? $"{ActionName}中，可先输入问题"
             : _isAnswering ? "回答中，可继续输入"
             : string.IsNullOrEmpty(_translation) ? $"请先重试{ActionName}"
-            : "结合原文与结果回答";
+            : _isScreenshotMode ? "结合截图与结果回答" : "结合原文与结果回答";
     }
 
     private void QuestionTextBox_TextChanged(object sender, TextChangedEventArgs e) => UpdateComposerState();
@@ -491,13 +637,23 @@ public sealed partial class TranslationWindow : Window
     private void ExpandOriginalButton_Click(object sender, RoutedEventArgs e)
     {
         _originalExpanded = !_originalExpanded;
+        if (_isScreenshotMode)
+        {
+            ScreenshotPreviewImage.MaxHeight = _originalExpanded ? 380 : 140;
+            ExpandOriginalButton.Content = _originalExpanded ? "收起" : "放大";
+            return;
+        }
+
         OriginalTextBlock.MaxLines = _originalExpanded ? 0 : 3;
         ExpandOriginalButton.Content = _originalExpanded ? "收起" : "展开";
     }
 
     private void OriginalTextBlock_IsTextTrimmedChanged(TextBlock sender, IsTextTrimmedChangedEventArgs args)
     {
-        ExpandOriginalButton.Visibility = _originalExpanded || sender.IsTextTrimmed ? Visibility.Visible : Visibility.Collapsed;
+        if (!_isScreenshotMode)
+        {
+            ExpandOriginalButton.Visibility = _originalExpanded || sender.IsTextTrimmed ? Visibility.Visible : Visibility.Collapsed;
+        }
     }
 
     private void ScrollToLatest()
@@ -530,10 +686,10 @@ public sealed partial class TranslationWindow : Window
             return;
         }
 
-        var padding = e.NewSize.Width < 420 ? 16 : 22;
-        MetadataRow.Margin = new Thickness(padding, 6, padding, 14);
-        BodyScroller.Padding = new Thickness(padding, 0, padding, 20);
-        ComposerBorder.Padding = new Thickness(padding, 14, padding, 16);
+        var padding = e.NewSize.Width < 420 ? 14 : 20;
+        MetadataRow.Margin = new Thickness(padding, 4, padding, 12);
+        BodyScroller.Padding = new Thickness(padding, 0, padding, 18);
+        ComposerBorder.Padding = new Thickness(padding, 12, padding, 14);
         LatestButton.Margin = new Thickness(0, 0, padding, 12);
         KeyboardHintRow.Visibility = e.NewSize.Height < 480 ? Visibility.Collapsed : Visibility.Visible;
     }
@@ -566,12 +722,14 @@ public sealed partial class TranslationWindow : Window
         });
     }
 
-    private void PlaceAtTopRight(IntPtr sourceWindow)
+    private void PlaceAtTopRight(IntPtr sourceWindow, PointInt32? anchorPoint)
     {
         _ = GetCursorPos(out var cursor);
-        var display = sourceWindow != IntPtr.Zero
-            ? DisplayArea.GetFromWindowId(Win32Interop.GetWindowIdFromWindow(sourceWindow), DisplayAreaFallback.Nearest)
-            : DisplayArea.GetFromPoint(cursor, DisplayAreaFallback.Nearest);
+        var display = anchorPoint is PointInt32 point
+            ? DisplayArea.GetFromPoint(point, DisplayAreaFallback.Nearest)
+            : sourceWindow != IntPtr.Zero
+                ? DisplayArea.GetFromWindowId(Win32Interop.GetWindowIdFromWindow(sourceWindow), DisplayAreaFallback.Nearest)
+                : DisplayArea.GetFromPoint(cursor, DisplayAreaFallback.Nearest);
         var workArea = display.WorkArea;
         // Moving first gives GetDpiForWindow the target monitor's scale, including secondary monitors.
         AppWindow.Move(new PointInt32(workArea.X, workArea.Y));

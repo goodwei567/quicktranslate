@@ -1,5 +1,8 @@
 {
   "profiles": {
+    "QuickTranslate (Package)": {
+      "commandName": "MsixPackage"
+    },
     "QuickTranslate (Unpackaged)": {
       "commandName": "Project"
     }

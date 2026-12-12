@@ -5,58 +5,244 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    Background="Transparent"
+    SizeChanged="MainPage_SizeChanged"
     mc:Ignorable="d">
-    <ScrollViewer>
-        <Grid MaxWidth="980" Padding="32,28,32,48" HorizontalAlignment="Center">
-            <Grid.RowDefinitions>
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-            </Grid.RowDefinitions>
-
-            <StackPanel Spacing="8">
-                <TextBlock Text="QuickTranslate" FontSize="32" FontWeight="SemiBold" />
-                <TextBlock x:Name="ShortcutHintTextBlock" Opacity="0.72" TextWrapping="Wrap" />
-            </StackPanel>
-
-            <Border Grid.Row="1" Margin="0,28,0,0" Padding="24" CornerRadius="12" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
-                <StackPanel Spacing="16">
-                    <TextBlock Text="Magpie 连接" FontSize="20" FontWeight="SemiBold" />
-                    <InfoBar IsOpen="True" Severity="Informational" Title="复用 Magpie" Message="本应用连接 Magpie 本机 API，不需要另填 API Key。模型及其费用/额度取决于你在 Magpie 中的配置。选中文本会发送给所选模型提供方。" />
-                    <TextBox x:Name="BaseUrlBox" Header="Magpie API 地址" Text="http://127.0.0.1:3425/v1" PlaceholderText="http://127.0.0.1:3425/v1" />
-                    <Grid ColumnSpacing="16">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="2*" />
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="*" />
-                        </Grid.ColumnDefinitions>
-                        <ComboBox x:Name="ModelComboBox" Header="Magpie 模型" MinWidth="260" HorizontalAlignment="Stretch" DisplayMemberPath="DisplayLabel" SelectedValuePath="Id" />
-                        <Button x:Name="RefreshModelsButton" Grid.Column="1" Margin="0,25,0,0" Content="刷新模型" Click="RefreshModels_Click" />
-                        <ComboBox x:Name="TargetLanguageBox" Grid.Column="2" Header="目标语言"
-                                  MinWidth="120" MaxDropDownHeight="320" HorizontalAlignment="Stretch"
-                                  SelectionChanged="TargetLanguageBox_SelectionChanged" />
-                    </Grid>
-                    <TextBlock Text="目标语言即时同步并自动保存；连接和模型设置仍需点击保存设置。"
-                               FontSize="12" Opacity="0.72" TextWrapping="Wrap" />
-                    <StackPanel Orientation="Horizontal" Spacing="12">
-                        <Button Content="保存设置" Click="SaveSettings_Click" />
-                        <TextBlock x:Name="SaveStatusText" VerticalAlignment="Center" Opacity="0.72" />
+    <ScrollViewer HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled">
+        <StackPanel MaxWidth="1040" Padding="28,20,28,36" Spacing="18" HorizontalAlignment="Stretch">
+            <!-- Hero Header -->
+            <Grid ColumnSpacing="16" RowSpacing="12">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel Orientation="Horizontal" Spacing="14" VerticalAlignment="Center">
+                    <Border Width="40" Height="40" CornerRadius="10"
+                            BorderThickness="1" BorderBrush="{ThemeResource BrandAccentBorderBrush}"
+                            Background="{ThemeResource BrandAccentFillBrush}">
+                        <FontIcon Glyph="&#xE8C1;" FontSize="18" Foreground="{ThemeResource BrandAccentForegroundBrush}" />
+                    </Border>
+                    <StackPanel Spacing="4" VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal" Spacing="10">
+                            <TextBlock Text="工作台" FontSize="22" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            <Border Style="{StaticResource BrandBadgeStyle}" VerticalAlignment="Center">
+                                <TextBlock x:Name="ActiveTaskBadgeTextBlock" Text="翻译模式" FontSize="11.5" FontWeight="SemiBold"
+                                           Foreground="{ThemeResource BrandAccentForegroundBrush}" />
+                            </Border>
+                        </StackPanel>
+                        <TextBlock x:Name="ShortcutHintTextBlock" FontSize="12.5"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
                     </StackPanel>
                 </StackPanel>
-            </Border>
 
-            <Border Grid.Row="2" Margin="0,20,0,0" Padding="24" CornerRadius="12" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                <StackPanel x:Name="HotkeyChipsPanel" Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <Button Click="OpenHotkeySettings_Click" Padding="10,6" CornerRadius="8"
+                            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                            ToolTipService.ToolTip="点击前往设置修改划词快捷键">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <TextBlock Text="划词" FontSize="12" VerticalAlignment="Center"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <Border Style="{StaticResource KeycapBadgeStyle}">
+                                <TextBlock x:Name="SelectionHotkeyChipText" Text="Ctrl+Shift+T" FontSize="11.5"
+                                           FontWeight="SemiBold" FontFamily="Consolas" />
+                            </Border>
+                        </StackPanel>
+                    </Button>
+                    <Button Click="OpenHotkeySettings_Click" Padding="10,6" CornerRadius="8"
+                            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                            ToolTipService.ToolTip="点击前往设置修改截图快捷键">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <TextBlock Text="截图" FontSize="12" VerticalAlignment="Center"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <Border Style="{StaticResource KeycapBadgeStyle}">
+                                <TextBlock x:Name="ScreenshotHotkeyChipText" Text="Ctrl+Shift+S" FontSize="11.5"
+                                           FontWeight="SemiBold" FontFamily="Consolas" />
+                            </Border>
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+            </Grid>
+
+            <!-- Primary Split Workbench Card -->
+            <Border Style="{StaticResource ElevatedCardStyle}" Padding="20">
                 <StackPanel Spacing="16">
-                    <TextBlock x:Name="ManualTaskTitleTextBlock" Text="手动处理" FontSize="20" FontWeight="SemiBold" />
-                    <TextBlock x:Name="TaskHintTextBlock" FontSize="12" TextWrapping="Wrap" Opacity="0.72" />
-                    <TextBox x:Name="SourceTextBox" Header="原文" PlaceholderText="输入一段文字，或用设置中的快捷键读取选中文字" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="112" />
-                    <Button x:Name="TranslateButton" Content="翻译" Click="TranslateButton_Click" HorizontalAlignment="Left" />
-                    <TextBox x:Name="ResultTextBox" Header="译文" IsReadOnly="True" TextWrapping="Wrap" MinHeight="112" />
+                    <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Spacing="2" VerticalAlignment="Center">
+                            <TextBlock x:Name="ManualTaskTitleTextBlock" Text="手动翻译" FontSize="16" FontWeight="SemiBold" />
+                            <TextBlock x:Name="TaskHintTextBlock" FontSize="12" TextWrapping="Wrap"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                            <TextBlock x:Name="LanguageCaptionTextBlock" Text="译为" FontSize="12" VerticalAlignment="Center"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <ComboBox x:Name="TargetLanguageBox" MinWidth="124" MaxDropDownHeight="320"
+                                      FontSize="12.5" FontWeight="SemiBold" CornerRadius="8"
+                                      Background="{ThemeResource BrandAccentFillBrush}"
+                                      BorderBrush="{ThemeResource BrandAccentBorderBrush}"
+                                      Foreground="{ThemeResource BrandAccentForegroundBrush}"
+                                      SelectionChanged="TargetLanguageBox_SelectionChanged"
+                                      ToolTipService.ToolTip="目标语言即时同步并自动保存" />
+                        </StackPanel>
+                    </Grid>
+
+                    <!-- Responsive Split Editor -->
+                    <Grid x:Name="WorkbenchSplitGrid" ColumnSpacing="16" RowSpacing="14">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition x:Name="SourceColumn" Width="*" />
+                            <ColumnDefinition x:Name="ResultColumn" Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+
+                        <!-- Source Pane -->
+                        <StackPanel x:Name="SourcePane" Grid.Row="0" Grid.Column="0" Spacing="8">
+                            <Grid MinHeight="28">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="原文" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                <TextBlock x:Name="SourceCharCountTextBlock" Grid.Column="1" Margin="8,0,0,0"
+                                           Text="0 字符" FontSize="11.5" VerticalAlignment="Center"
+                                           Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                                <Button x:Name="ClearSourceButton" Grid.Column="2" Padding="8,4" CornerRadius="6"
+                                        Background="Transparent" BorderThickness="0" Visibility="Collapsed"
+                                        Click="ClearSourceButton_Click" ToolTipService.ToolTip="清空原文与结果">
+                                    <StackPanel Orientation="Horizontal" Spacing="5">
+                                        <FontIcon Glyph="&#xE74D;" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <TextBlock Text="清空" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    </StackPanel>
+                                </Button>
+                            </Grid>
+                            <TextBox x:Name="SourceTextBox"
+                                     PlaceholderText="输入或粘贴文字，按 Ctrl+Enter 立即处理；或用全局快捷键划词 / 截图…"
+                                     AcceptsReturn="True" TextWrapping="Wrap" MinHeight="196" MaxHeight="340"
+                                     FontSize="14" Padding="12,10" CornerRadius="8"
+                                     ScrollViewer.VerticalScrollBarVisibility="Auto"
+                                     TextChanged="SourceTextBox_TextChanged"
+                                     PreviewKeyDown="SourceTextBox_PreviewKeyDown" />
+                        </StackPanel>
+
+                        <!-- Result Pane -->
+                        <StackPanel x:Name="ResultPane" Grid.Row="0" Grid.Column="1" Spacing="8">
+                            <Grid MinHeight="28">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock x:Name="ResultHeadingTextBlock" Text="译文" FontSize="12.5" FontWeight="SemiBold"
+                                           VerticalAlignment="Center" Foreground="{ThemeResource BrandAccentForegroundBrush}" />
+                                <Button x:Name="CopyResultButton" Grid.Column="2" Padding="8,4" CornerRadius="6"
+                                        Background="Transparent" BorderThickness="0" IsEnabled="False"
+                                        Click="CopyResultButton_Click" ToolTipService.ToolTip="复制当前结果">
+                                    <StackPanel Orientation="Horizontal" Spacing="5">
+                                        <FontIcon x:Name="CopyResultIcon" Glyph="&#xE8C8;" FontSize="12" />
+                                        <TextBlock x:Name="CopyResultText" Text="复制" FontSize="12" />
+                                    </StackPanel>
+                                </Button>
+                            </Grid>
+                            <TextBox x:Name="ResultTextBox"
+                                     PlaceholderText="处理结果将显示在这里…"
+                                     IsReadOnly="True" TextWrapping="Wrap" MinHeight="196" MaxHeight="340"
+                                     FontSize="15" Padding="12,10" CornerRadius="8"
+                                     ScrollViewer.VerticalScrollBarVisibility="Auto"
+                                     TextChanged="ResultTextBox_TextChanged" />
+                        </StackPanel>
+                    </Grid>
+
+                    <!-- Action Toolbar -->
+                    <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Orientation="Horizontal" Spacing="10">
+                            <Button x:Name="TranslateButton" Style="{StaticResource AccentButtonStyle}"
+                                    Padding="18,8" CornerRadius="8" Click="TranslateButton_Click">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <ProgressRing x:Name="ManualLoadingRing" Width="14" Height="14" IsActive="False" Visibility="Collapsed" />
+                                    <FontIcon x:Name="TranslateButtonIcon" Glyph="&#xE8C1;" FontSize="14" />
+                                    <TextBlock x:Name="TranslateButtonTextBlock" Text="翻译" FontWeight="SemiBold" />
+                                </StackPanel>
+                            </Button>
+                            <Button x:Name="ScreenshotButton" Padding="14,8" CornerRadius="8"
+                                    Background="{ThemeResource BrandAccentFillBrush}"
+                                    BorderBrush="{ThemeResource BrandAccentBorderBrush}"
+                                    Foreground="{ThemeResource BrandAccentForegroundBrush}"
+                                    Click="ScreenshotButton_Click">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <FontIcon Glyph="&#xE7A8;" FontSize="14" />
+                                    <TextBlock x:Name="ScreenshotButtonTextBlock" Text="截图翻译" FontWeight="SemiBold" />
+                                </StackPanel>
+                            </Button>
+                        </StackPanel>
+                        <TextBlock Grid.Column="1" Text="Ctrl+Enter 快速处理" FontSize="11.5"
+                                   VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                    </Grid>
                 </StackPanel>
             </Border>
 
-            <InfoBar x:Name="StatusBar" Grid.Row="3" Margin="0,20,0,0" IsOpen="False" />
-        </Grid>
+            <!-- Magpie Connection Card -->
+            <Border Style="{StaticResource ElevatedCardStyle}" Padding="20">
+                <StackPanel Spacing="14">
+                    <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                            <Border Width="30" Height="30" CornerRadius="8"
+                                    Background="{ThemeResource SubtleFillColorSecondaryBrush}">
+                                <FontIcon Glyph="&#xE774;" FontSize="14" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            </Border>
+                            <StackPanel Spacing="2" VerticalAlignment="Center">
+                                <TextBlock Text="Magpie 本机连接" FontSize="15" FontWeight="SemiBold" />
+                                <TextBlock Text="复用 Magpie 本地 API，无需单独填写 API Key；选中内容和截图将发送至所选模型提供方。"
+                                           FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                            <TextBlock x:Name="SaveStatusText" FontSize="12" VerticalAlignment="Center"
+                                       Foreground="{ThemeResource BrandAccentForegroundBrush}" />
+                            <Button Content="保存连接" Padding="14,7" CornerRadius="8" Click="SaveSettings_Click" />
+                        </StackPanel>
+                    </Grid>
+
+                    <Grid ColumnSpacing="12" RowSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="1.25*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBox x:Name="BaseUrlBox" Header="API 地址" Text="http://127.0.0.1:3425/v1"
+                                 PlaceholderText="http://127.0.0.1:3425/v1" CornerRadius="6" />
+                        <ComboBox x:Name="ModelComboBox" Grid.Column="1" Header="当前模型" MinWidth="220"
+                                  HorizontalAlignment="Stretch" CornerRadius="6"
+                                  DisplayMemberPath="DisplayLabel" SelectedValuePath="Id" />
+                        <Button x:Name="RefreshModelsButton" Grid.Column="2" VerticalAlignment="Bottom"
+                                Padding="12,6" CornerRadius="6" Click="RefreshModels_Click"
+                                ToolTipService.ToolTip="从 Magpie 重新拉取可用模型">
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <FontIcon Glyph="&#xE72C;" FontSize="13" />
+                                <TextBlock Text="刷新" FontSize="13" />
+                            </StackPanel>
+                        </Button>
+                    </Grid>
+                </StackPanel>
+            </Border>
+
+            <InfoBar x:Name="StatusBar" IsOpen="False" IsClosable="True" CornerRadius="8" />
+        </StackPanel>
     </ScrollViewer>
 </Page>

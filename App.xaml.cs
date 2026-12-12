@@ -18,6 +18,8 @@ public partial class App : Application
 
     public SelectionCaptureService SelectionCapture { get; } = new();
 
+    public ScreenshotCaptureService ScreenshotCapture { get; } = new();
+
     public GlobalHotkeyService GlobalHotkey { get; } = new();
 
     public StartupService Startup { get; } = new();

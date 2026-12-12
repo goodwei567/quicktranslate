@@ -13,6 +13,7 @@ public sealed class ConversationTurn : INotifyPropertyChanged
     public string Error { get; private set; } = string.Empty;
     public bool IsPending { get; private set; } = true;
     public Visibility LoadingVisibility => IsPending ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility AnswerVisibility => string.IsNullOrEmpty(Answer) ? Visibility.Collapsed : Visibility.Visible;
     public Visibility ErrorVisibility => string.IsNullOrEmpty(Error) ? Visibility.Collapsed : Visibility.Visible;
 
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -45,6 +46,7 @@ public sealed class ConversationTurn : INotifyPropertyChanged
         OnPropertyChanged(nameof(Error));
         OnPropertyChanged(nameof(IsPending));
         OnPropertyChanged(nameof(LoadingVisibility));
+        OnPropertyChanged(nameof(AnswerVisibility));
         OnPropertyChanged(nameof(ErrorVisibility));
     }
 

@@ -45,12 +45,17 @@ public sealed class SettingsService
                     TaskPrompt = TaskPrompts.Normalize(ReadString(root, "TaskPrompt")),
                     HotkeyModifiers = ReadUInt32(root, "HotkeyModifiers", HotkeyGesture.Default.Modifiers),
                     HotkeyVirtualKey = ReadUInt32(root, "HotkeyVirtualKey", HotkeyGesture.Default.VirtualKey),
+                    ScreenshotHotkeyModifiers = ReadUInt32(root, "ScreenshotHotkeyModifiers", HotkeyGesture.DefaultScreenshot.Modifiers),
+                    ScreenshotHotkeyVirtualKey = ReadUInt32(root, "ScreenshotHotkeyVirtualKey", HotkeyGesture.DefaultScreenshot.VirtualKey),
                     StartWithWindows = ReadBoolean(root, "StartWithWindows", false),
                     MinimizeToTrayOnClose = ReadBoolean(root, "MinimizeToTrayOnClose", true)
                 };
                 var hotkey = HotkeyGesture.FromSettings(settings);
                 settings.HotkeyModifiers = hotkey.Modifiers;
                 settings.HotkeyVirtualKey = hotkey.VirtualKey;
+                var screenshotHotkey = HotkeyGesture.ScreenshotFromSettings(settings);
+                settings.ScreenshotHotkeyModifiers = screenshotHotkey.Modifiers;
+                settings.ScreenshotHotkeyVirtualKey = screenshotHotkey.VirtualKey;
 
                 // Rewrite once if legacy settings still contain a direct Gemini API key.
                 if (hasLegacyApiKey)
@@ -80,6 +85,7 @@ public sealed class SettingsService
     public void Save(AppSettings settings)
     {
         var hotkey = HotkeyGesture.FromSettings(settings);
+        var screenshotHotkey = HotkeyGesture.ScreenshotFromSettings(settings);
         var normalized = new AppSettings
         {
             MagpieBaseUrl = NormalizeBaseUrl(settings.MagpieBaseUrl),
@@ -92,16 +98,15 @@ public sealed class SettingsService
             TaskPrompt = TaskPrompts.Normalize(settings.TaskPrompt),
             HotkeyModifiers = hotkey.Modifiers,
             HotkeyVirtualKey = hotkey.VirtualKey,
+            ScreenshotHotkeyModifiers = screenshotHotkey.Modifiers,
+            ScreenshotHotkeyVirtualKey = screenshotHotkey.VirtualKey,
             StartWithWindows = settings.StartWithWindows,
             MinimizeToTrayOnClose = settings.MinimizeToTrayOnClose
         };
 
         var directory = Path.GetDirectoryName(_settingsPath)!;
         Directory.CreateDirectory(directory);
-        File.WriteAllText(_settingsPath, JsonSerializer.Serialize(normalized, new JsonSerializerOptions
-        {
-            WriteIndented = true
-        }));
+        File.WriteAllText(_settingsPath, JsonSerializer.Serialize(normalized, SettingsJsonContext.Default.AppSettings));
         Saved?.Invoke(this, EventArgs.Empty);
     }
 

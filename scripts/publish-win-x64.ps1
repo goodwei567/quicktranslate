@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$Version = "1.0.0"
+    [string]$Version = "1.0.0-screenshot-ui"
 )
 
 $ErrorActionPreference = "Stop"
@@ -8,10 +8,9 @@ $projectRoot = Split-Path -Parent $PSScriptRoot
 $artifactsRoot = Join-Path $projectRoot "artifacts"
 $publishDirectory = Join-Path $artifactsRoot "publish\win-x64"
 $archivePath = Join-Path $artifactsRoot "QuickTranslate-v$Version-win-x64.zip"
-$dotnet = (Get-Command dotnet -ErrorAction SilentlyContinue)?.Source
-if (-not $dotnet) {
-    $dotnet = "C:\Program Files\dotnet\dotnet.exe"
-}
+
+$dotnetCmd = Get-Command dotnet -ErrorAction SilentlyContinue
+$dotnet = if ($dotnetCmd) { $dotnetCmd.Source } else { "C:\Program Files\dotnet\dotnet.exe" }
 
 if (-not (Test-Path -LiteralPath $dotnet)) {
     throw ".NET SDK was not found. Install the .NET 8 SDK and retry."
@@ -39,7 +38,6 @@ if ($LASTEXITCODE -ne 0) {
     -p:RuntimeIdentifier=win-x64 `
     -p:SelfContained=true `
     -p:PublishTrimmed=false `
-    -p:Version=$Version `
     --no-restore `
     -o $publishDirectory
 if ($LASTEXITCODE -ne 0) {
@@ -47,5 +45,7 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 Compress-Archive -Path (Join-Path $publishDirectory "*") -DestinationPath $archivePath -CompressionLevel Optimal
+$hash = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash
 Write-Host "Published: $publishDirectory"
 Write-Host "Archive:   $archivePath"
+Write-Host "SHA-256:   $hash"

@@ -18,7 +18,9 @@ public sealed partial class SettingsPage : Page
         NavigationCacheMode = NavigationCacheMode.Required;
         var settings = App.Current.Settings.Load();
         HotkeyKeyComboBox.ItemsSource = HotkeyGesture.Keys;
+        ScreenshotHotkeyKeyComboBox.ItemsSource = HotkeyGesture.Keys;
         ApplyHotkey(HotkeyGesture.FromSettings(settings));
+        ApplyScreenshotHotkey(HotkeyGesture.ScreenshotFromSettings(settings));
         TaskPromptBox.Text = TaskPrompts.Normalize(settings.TaskPrompt);
         StartWithWindowsToggle.IsOn = settings.StartWithWindows;
         MinimizeToTrayToggle.IsOn = settings.MinimizeToTrayOnClose;
@@ -33,12 +35,35 @@ public sealed partial class SettingsPage : Page
         };
     }
 
+    private void SettingsPage_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (e.NewSize.Width < 740)
+        {
+            ScreenshotHotkeyColumn.Width = new GridLength(0);
+            Grid.SetRow(ScreenshotHotkeyCard, 1);
+            Grid.SetColumn(ScreenshotHotkeyCard, 0);
+        }
+        else
+        {
+            ScreenshotHotkeyColumn.Width = new GridLength(1, GridUnitType.Star);
+            Grid.SetRow(ScreenshotHotkeyCard, 0);
+            Grid.SetColumn(ScreenshotHotkeyCard, 1);
+        }
+    }
+
     private HotkeyGesture SelectedHotkey => new(
         (ControlCheckBox.IsChecked == true ? HotkeyGesture.Control : 0) |
         (AltCheckBox.IsChecked == true ? HotkeyGesture.Alt : 0) |
         (ShiftCheckBox.IsChecked == true ? HotkeyGesture.Shift : 0) |
         (WindowsCheckBox.IsChecked == true ? HotkeyGesture.Windows : 0),
         HotkeyKeyComboBox.SelectedItem is HotkeyKeyOption key ? key.Value : 0);
+
+    private HotkeyGesture SelectedScreenshotHotkey => new(
+        (ScreenshotControlCheckBox.IsChecked == true ? HotkeyGesture.Control : 0) |
+        (ScreenshotAltCheckBox.IsChecked == true ? HotkeyGesture.Alt : 0) |
+        (ScreenshotShiftCheckBox.IsChecked == true ? HotkeyGesture.Shift : 0) |
+        (ScreenshotWindowsCheckBox.IsChecked == true ? HotkeyGesture.Windows : 0),
+        ScreenshotHotkeyKeyComboBox.SelectedItem is HotkeyKeyOption key ? key.Value : 0);
 
     private void ApplyHotkey(HotkeyGesture hotkey)
     {
@@ -49,25 +74,56 @@ public sealed partial class SettingsPage : Page
         HotkeyKeyComboBox.SelectedItem = HotkeyGesture.Keys.First(key => key.Value == hotkey.VirtualKey);
     }
 
+    private void ApplyScreenshotHotkey(HotkeyGesture hotkey)
+    {
+        ScreenshotControlCheckBox.IsChecked = (hotkey.Modifiers & HotkeyGesture.Control) != 0;
+        ScreenshotAltCheckBox.IsChecked = (hotkey.Modifiers & HotkeyGesture.Alt) != 0;
+        ScreenshotShiftCheckBox.IsChecked = (hotkey.Modifiers & HotkeyGesture.Shift) != 0;
+        ScreenshotWindowsCheckBox.IsChecked = (hotkey.Modifiers & HotkeyGesture.Windows) != 0;
+        ScreenshotHotkeyKeyComboBox.SelectedItem = HotkeyGesture.Keys.First(key => key.Value == hotkey.VirtualKey);
+    }
+
     private void HotkeyChoice_Changed(object sender, RoutedEventArgs e) => UpdateHotkeyPreview();
 
     private void HotkeyKeyComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e) => UpdateHotkeyPreview();
 
     private void UpdateHotkeyPreview()
     {
-        if (_initialized)
+        if (!_initialized)
         {
-            var hotkey = SelectedHotkey;
-            HotkeyPreviewTextBlock.Text = hotkey.ValidationError ?? $"保存后使用：{hotkey.DisplayText}";
+            return;
         }
+
+        var hotkey = SelectedHotkey;
+        var screenshotHotkey = SelectedScreenshotHotkey;
+
+        HotkeyPreviewBadgeTextBlock.Text = hotkey.DisplayText;
+        HotkeyValidationTextBlock.Text = hotkey.ValidationError ?? string.Empty;
+        HotkeyValidationTextBlock.Visibility = string.IsNullOrEmpty(HotkeyValidationTextBlock.Text)
+            ? Visibility.Collapsed : Visibility.Visible;
+
+        ScreenshotHotkeyPreviewBadgeTextBlock.Text = screenshotHotkey.DisplayText;
+        var screenshotError = screenshotHotkey.ValidationError
+            ?? (screenshotHotkey == hotkey ? "不能与划词快捷键相同，请换一个组合键。" : null);
+        ScreenshotHotkeyValidationTextBlock.Text = screenshotError ?? string.Empty;
+        ScreenshotHotkeyValidationTextBlock.Visibility = string.IsNullOrEmpty(ScreenshotHotkeyValidationTextBlock.Text)
+            ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private void UpdateActiveHotkey()
     {
         var service = App.Current.GlobalHotkey;
-        ActiveHotkeyTextBlock.Text = service.IsRegistered
+        SelectionOkDot.Visibility = service.IsSelectionRegistered ? Visibility.Visible : Visibility.Collapsed;
+        SelectionErrorDot.Visibility = service.IsSelectionRegistered ? Visibility.Collapsed : Visibility.Visible;
+        ActiveHotkeyTextBlock.Text = service.IsSelectionRegistered
             ? $"当前生效：{service.CurrentHotkey.DisplayText}"
-            : "当前快捷键注册失败，请选择其他组合后保存。";
+            : "注册失败，请选择其他组合后保存";
+
+        ScreenshotOkDot.Visibility = service.IsScreenshotRegistered ? Visibility.Visible : Visibility.Collapsed;
+        ScreenshotErrorDot.Visibility = service.IsScreenshotRegistered ? Visibility.Collapsed : Visibility.Visible;
+        ActiveScreenshotHotkeyTextBlock.Text = service.IsScreenshotRegistered
+            ? $"当前生效：{service.CurrentScreenshotHotkey.DisplayText}"
+            : "注册失败，请选择其他组合后保存";
     }
 
     private void RefreshStartupState(bool syncToggle = false)
@@ -80,8 +136,8 @@ public sealed partial class SettingsPage : Page
                 StartWithWindowsToggle.IsOn = registered;
             }
             StartupStatusTextBlock.Text = registered
-                ? "已注册当前用户的启动项。Windows 也可以在任务管理器的“启动应用”中禁用它。"
-                : "尚未注册开机启动项，开启后点击“保存并应用”生效。";
+                ? "已注册当前用户启动项（可在任务管理器“启动应用”中管理）。"
+                : "尚未注册开机启动项，开启后点击右上角“保存并应用”生效。";
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
         {
@@ -89,7 +145,11 @@ public sealed partial class SettingsPage : Page
         }
     }
 
-    private void ResetHotkey_Click(object sender, RoutedEventArgs e) => ApplyHotkey(HotkeyGesture.Default);
+    private void ResetHotkey_Click(object sender, RoutedEventArgs e)
+    {
+        ApplyHotkey(HotkeyGesture.Default);
+        ApplyScreenshotHotkey(HotkeyGesture.DefaultScreenshot);
+    }
 
     private void PromptPresetComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -144,7 +204,18 @@ public sealed partial class SettingsPage : Page
         var hotkey = SelectedHotkey;
         if (hotkey.ValidationError is { } error)
         {
-            ShowStatus("快捷键无效", error, isError: true);
+            ShowStatus("划词快捷键无效", error, isError: true);
+            return;
+        }
+        var screenshotHotkey = SelectedScreenshotHotkey;
+        if (screenshotHotkey.ValidationError is { } screenshotError)
+        {
+            ShowStatus("截图快捷键无效", screenshotError, isError: true);
+            return;
+        }
+        if (hotkey == screenshotHotkey)
+        {
+            ShowStatus("快捷键冲突", "划词快捷键和截图快捷键不能相同，请选择不同的组合键。", isError: true);
             return;
         }
         var prompt = TaskPromptBox.Text.Trim();
@@ -157,6 +228,7 @@ public sealed partial class SettingsPage : Page
         var service = App.Current.GlobalHotkey;
         var startup = App.Current.Startup;
         var previousHotkey = service.CurrentHotkey;
+        var previousScreenshotHotkey = service.CurrentScreenshotHotkey;
         StartupRegistration? previousStartup = null;
         var hotkeyApplied = false;
         var startupAttempted = false;
@@ -167,7 +239,7 @@ public sealed partial class SettingsPage : Page
         try
         {
             previousStartup = startup.CaptureRegistration();
-            await service.ChangeAsync(hotkey);
+            await service.ChangeAsync(hotkey, screenshotHotkey);
             hotkeyApplied = true;
             startupAttempted = true;
             startup.SetEnabled(startWithWindows);
@@ -175,13 +247,15 @@ public sealed partial class SettingsPage : Page
             var settings = App.Current.Settings.Load();
             settings.HotkeyModifiers = hotkey.Modifiers;
             settings.HotkeyVirtualKey = hotkey.VirtualKey;
+            settings.ScreenshotHotkeyModifiers = screenshotHotkey.Modifiers;
+            settings.ScreenshotHotkeyVirtualKey = screenshotHotkey.VirtualKey;
             settings.TaskPrompt = prompt;
             settings.StartWithWindows = startWithWindows;
             settings.MinimizeToTrayOnClose = minimizeToTray;
             App.Current.Settings.Save(settings);
 
             var closeBehavior = minimizeToTray ? "关闭主窗口时隐藏到托盘" : "关闭主窗口时退出程序";
-            ShowStatus("设置已保存", $"快捷键：{hotkey.DisplayText}；{closeBehavior}。启动选项和提示词已应用。");
+            ShowStatus("设置已保存", $"划词：{hotkey.DisplayText}；截图：{screenshotHotkey.DisplayText}；{closeBehavior}。启动选项和提示词已应用。");
         }
         catch (Exception ex)
         {
@@ -201,11 +275,11 @@ public sealed partial class SettingsPage : Page
             {
                 try
                 {
-                    await service.ChangeAsync(previousHotkey);
+                    await service.ChangeAsync(previousHotkey, previousScreenshotHotkey);
                 }
                 catch (Exception)
                 {
-                    rollbackErrors.Add($"当前快捷键为 {service.CurrentHotkey.DisplayText}，请重新保存设置。");
+                    rollbackErrors.Add($"当前快捷键为划词 {service.CurrentHotkey.DisplayText} / 截图 {service.CurrentScreenshotHotkey.DisplayText}，请重新保存设置。");
                 }
             }
             var recovery = rollbackErrors.Count == 0
@@ -227,6 +301,8 @@ public sealed partial class SettingsPage : Page
         Control[] controls =
         [
             ControlCheckBox, AltCheckBox, ShiftCheckBox, WindowsCheckBox, HotkeyKeyComboBox,
+            ScreenshotControlCheckBox, ScreenshotAltCheckBox, ScreenshotShiftCheckBox,
+            ScreenshotWindowsCheckBox, ScreenshotHotkeyKeyComboBox,
             ResetHotkeyButton, PromptPresetComboBox, TaskPromptBox, StartWithWindowsToggle,
             MinimizeToTrayToggle, SaveSettingsButton
         ];

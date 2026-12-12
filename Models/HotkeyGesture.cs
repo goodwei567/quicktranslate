@@ -8,6 +8,8 @@ public sealed record HotkeyGesture(uint Modifiers, uint VirtualKey)
     public const uint Windows = 0x0008;
 
     public static HotkeyGesture Default { get; } = new(Control | Shift, 0x54);
+    public static HotkeyGesture DefaultScreenshot { get; } = new(Control | Shift, 0x53);
+    private static readonly HotkeyGesture FallbackScreenshot = new(Control | Shift, 0x58);
 
     public static IReadOnlyList<HotkeyKeyOption> Keys { get; } = Enumerable.Range('A', 26)
         .Select(key => new HotkeyKeyOption((uint)key, ((char)key).ToString()))
@@ -42,6 +44,18 @@ public sealed record HotkeyGesture(uint Modifiers, uint VirtualKey)
     {
         var gesture = new HotkeyGesture(settings.HotkeyModifiers, settings.HotkeyVirtualKey);
         return gesture.ValidationError is null ? gesture : Default;
+    }
+
+    public static HotkeyGesture ScreenshotFromSettings(AppSettings settings)
+    {
+        var selection = FromSettings(settings);
+        var gesture = new HotkeyGesture(settings.ScreenshotHotkeyModifiers, settings.ScreenshotHotkeyVirtualKey);
+        if (gesture.ValidationError is null && gesture != selection)
+        {
+            return gesture;
+        }
+
+        return DefaultScreenshot != selection ? DefaultScreenshot : FallbackScreenshot;
     }
 }
 
