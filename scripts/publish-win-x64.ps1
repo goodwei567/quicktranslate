@@ -8,10 +8,8 @@ $projectRoot = Split-Path -Parent $PSScriptRoot
 $artifactsRoot = Join-Path $projectRoot "artifacts"
 $publishDirectory = Join-Path $artifactsRoot "publish\win-x64"
 $archivePath = Join-Path $artifactsRoot "QuickTranslate-v$Version-win-x64.zip"
-$dotnet = (Get-Command dotnet -ErrorAction SilentlyContinue)?.Source
-if (-not $dotnet) {
-    $dotnet = "C:\Program Files\dotnet\dotnet.exe"
-}
+$dotnetCmd = Get-Command dotnet -ErrorAction SilentlyContinue
+$dotnet = if ($dotnetCmd) { $dotnetCmd.Source } else { "C:\Program Files\dotnet\dotnet.exe" }
 
 if (-not (Test-Path -LiteralPath $dotnet)) {
     throw ".NET SDK was not found. Install the .NET 8 SDK and retry."

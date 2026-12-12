@@ -19,6 +19,11 @@ public sealed class AppSettings
 
     public uint AskHotkeyVirtualKey { get; set; } = 0x5A;
 
+    // Screenshot translator: captures a screen region and sends it to a vision-capable model.
+    public uint ScreenshotHotkeyModifiers { get; set; } = HotkeyGesture.DefaultScreenshot.Modifiers;
+
+    public uint ScreenshotHotkeyVirtualKey { get; set; } = HotkeyGesture.DefaultScreenshot.VirtualKey;
+
     public bool StartWithWindows { get; set; }
 
     // Opt-in elevation is only used when the user needs to capture text from

@@ -19,8 +19,10 @@ public sealed partial class SettingsPage : Page
         var settings = App.Current.Settings.Load();
         HotkeyKeyComboBox.ItemsSource = HotkeyGesture.Keys;
         AskHotkeyKeyComboBox.ItemsSource = HotkeyGesture.Keys;
+        ScreenshotHotkeyKeyComboBox.ItemsSource = HotkeyGesture.Keys;
         ApplyHotkey(HotkeyGesture.FromSettings(settings));
         ApplyAskHotkey(HotkeyGesture.FromAskSettings(settings));
+        ApplyScreenshotHotkey(HotkeyGesture.FromScreenshotSettings(settings));
         TaskPromptBox.Text = TaskPrompts.Normalize(settings.TaskPrompt);
         StartWithWindowsToggle.IsOn = settings.StartWithWindows;
         AdministratorModeToggle.IsOn = settings.UseAdministratorMode;
@@ -34,8 +36,7 @@ public sealed partial class SettingsPage : Page
         RefreshElevationState();
         _initialized = true;
         SyncPromptPreset();
-        UpdateHotkeyPreview();
-        UpdateAskHotkeyPreview();
+        UpdateAllHotkeyPreviews();
         Loaded += (_, _) =>
         {
             UpdateActiveHotkey();
@@ -77,37 +78,58 @@ public sealed partial class SettingsPage : Page
         AskHotkeyKeyComboBox.SelectedItem = HotkeyGesture.Keys.First(key => key.Value == hotkey.VirtualKey);
     }
 
-    private void HotkeyChoice_Changed(object sender, RoutedEventArgs e) => UpdateHotkeyPreview();
+    private HotkeyGesture SelectedScreenshotHotkey => new(
+        (ScreenshotControlCheckBox.IsChecked == true ? HotkeyGesture.Control : 0) |
+        (ScreenshotAltCheckBox.IsChecked == true ? HotkeyGesture.Alt : 0) |
+        (ScreenshotShiftCheckBox.IsChecked == true ? HotkeyGesture.Shift : 0) |
+        (ScreenshotWindowsCheckBox.IsChecked == true ? HotkeyGesture.Windows : 0),
+        ScreenshotHotkeyKeyComboBox.SelectedItem is HotkeyKeyOption key ? key.Value : 0);
 
-    private void HotkeyKeyComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e) => UpdateHotkeyPreview();
-
-    private void AskHotkeyChoice_Changed(object sender, RoutedEventArgs e) => UpdateAskHotkeyPreview();
-
-    private void AskHotkeyKeyComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e) =>
-        UpdateAskHotkeyPreview();
-
-    private void UpdateHotkeyPreview()
+    private void ApplyScreenshotHotkey(HotkeyGesture hotkey)
     {
-        if (_initialized)
-        {
-            var hotkey = SelectedHotkey;
-            HotkeyPreviewTextBlock.Text = hotkey.ValidationError ?? $"保存后使用：{hotkey.DisplayText}";
-            UpdateAskHotkeyPreview();
-        }
+        ScreenshotControlCheckBox.IsChecked = (hotkey.Modifiers & HotkeyGesture.Control) != 0;
+        ScreenshotAltCheckBox.IsChecked = (hotkey.Modifiers & HotkeyGesture.Alt) != 0;
+        ScreenshotShiftCheckBox.IsChecked = (hotkey.Modifiers & HotkeyGesture.Shift) != 0;
+        ScreenshotWindowsCheckBox.IsChecked = (hotkey.Modifiers & HotkeyGesture.Windows) != 0;
+        ScreenshotHotkeyKeyComboBox.SelectedItem = HotkeyGesture.Keys.First(key => key.Value == hotkey.VirtualKey);
     }
 
-    private void UpdateAskHotkeyPreview()
+    private void HotkeyChoice_Changed(object sender, RoutedEventArgs e) => UpdateAllHotkeyPreviews();
+
+    private void HotkeyKeyComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e) => UpdateAllHotkeyPreviews();
+
+    private void AskHotkeyChoice_Changed(object sender, RoutedEventArgs e) => UpdateAllHotkeyPreviews();
+
+    private void AskHotkeyKeyComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e) =>
+        UpdateAllHotkeyPreviews();
+
+    private void ScreenshotHotkeyChoice_Changed(object sender, RoutedEventArgs e) => UpdateAllHotkeyPreviews();
+
+    private void ScreenshotHotkeyKeyComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e) =>
+        UpdateAllHotkeyPreviews();
+
+    private void UpdateAllHotkeyPreviews()
     {
         if (!_initialized)
         {
             return;
         }
 
-        var hotkey = SelectedAskHotkey;
-        AskHotkeyPreviewTextBlock.Text = hotkey.ValidationError
-            ?? (hotkey == SelectedHotkey
+        var hotkey = SelectedHotkey;
+        var askHotkey = SelectedAskHotkey;
+        var screenshotHotkey = SelectedScreenshotHotkey;
+
+        HotkeyPreviewTextBlock.Text = hotkey.ValidationError ?? $"保存后使用：{hotkey.DisplayText}";
+        AskHotkeyPreviewTextBlock.Text = askHotkey.ValidationError
+            ?? (askHotkey == hotkey
                 ? "不能与划词助手使用同一个快捷键。"
-                : $"保存后使用：{hotkey.DisplayText}");
+                : $"保存后使用：{askHotkey.DisplayText}");
+        ScreenshotHotkeyPreviewTextBlock.Text = screenshotHotkey.ValidationError
+            ?? (screenshotHotkey == hotkey
+                ? "不能与划词助手使用同一个快捷键。"
+                : screenshotHotkey == askHotkey
+                    ? "不能与自由提问使用同一个快捷键。"
+                    : $"保存后使用：{screenshotHotkey.DisplayText}");
     }
 
     private void UpdateActiveHotkey()
@@ -118,6 +140,9 @@ public sealed partial class SettingsPage : Page
             : "当前快捷键注册失败，请选择其他组合后保存。";
         ActiveAskHotkeyTextBlock.Text = service.IsAskRegistered
             ? $"当前生效：{service.CurrentAskHotkey.DisplayText}"
+            : "当前快捷键注册失败，请选择其他组合后保存。";
+        ActiveScreenshotHotkeyTextBlock.Text = service.IsScreenshotRegistered
+            ? $"当前生效：{service.CurrentScreenshotHotkey.DisplayText}"
             : "当前快捷键注册失败，请选择其他组合后保存。";
     }
 
@@ -196,6 +221,8 @@ public sealed partial class SettingsPage : Page
 
     private void ResetAskHotkey_Click(object sender, RoutedEventArgs e) => ApplyAskHotkey(HotkeyGesture.DefaultAsk);
 
+    private void ResetScreenshotHotkey_Click(object sender, RoutedEventArgs e) => ApplyScreenshotHotkey(HotkeyGesture.DefaultScreenshot);
+
     private void PromptPresetComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (!_initialized || _syncingPreset || PromptPresetComboBox.SelectedItem is not ComboBoxItem preset)
@@ -260,9 +287,15 @@ public sealed partial class SettingsPage : Page
             ShowStatus("自由提问快捷键无效", askError, isError: true);
             return;
         }
-        if (askHotkey == hotkey)
+        var screenshotHotkey = SelectedScreenshotHotkey;
+        if (screenshotHotkey.ValidationError is { } screenshotError)
         {
-            ShowStatus("快捷键重复", "划词助手和自由提问不能使用同一个组合键。", isError: true);
+            ShowStatus("截图翻译快捷键无效", screenshotError, isError: true);
+            return;
+        }
+        if (askHotkey == hotkey || screenshotHotkey == hotkey || screenshotHotkey == askHotkey)
+        {
+            ShowStatus("快捷键重复", "划词助手、自由提问和截图翻译不能使用相同的组合键。", isError: true);
             return;
         }
         var prompt = TaskPromptBox.Text.Trim();
@@ -277,8 +310,8 @@ public sealed partial class SettingsPage : Page
         var previousSettings = App.Current.Settings.Load();
         var previousHotkey = service.CurrentHotkey;
         var previousAskHotkey = service.CurrentAskHotkey;
-        var hotkeyApplied = false;
-        var askHotkeyApplied = false;
+        var previousScreenshotHotkey = service.CurrentScreenshotHotkey;
+        var hotkeysApplied = false;
         var startupAttempted = false;
         var startWithWindows = StartWithWindowsToggle.IsOn;
         var useAdministratorMode = AdministratorModeToggle.IsOn;
@@ -294,10 +327,8 @@ public sealed partial class SettingsPage : Page
         SetFormEnabled(false);
         try
         {
-            await service.ChangeAsync(hotkey);
-            hotkeyApplied = true;
-            await service.ChangeAskAsync(askHotkey);
-            askHotkeyApplied = true;
+            await service.ChangeAllAsync(hotkey, askHotkey, screenshotHotkey);
+            hotkeysApplied = true;
             if (!restartRequired)
             {
                 startupAttempted = true;
@@ -310,6 +341,8 @@ public sealed partial class SettingsPage : Page
             settings.HotkeyVirtualKey = hotkey.VirtualKey;
             settings.AskHotkeyModifiers = askHotkey.Modifiers;
             settings.AskHotkeyVirtualKey = askHotkey.VirtualKey;
+            settings.ScreenshotHotkeyModifiers = screenshotHotkey.Modifiers;
+            settings.ScreenshotHotkeyVirtualKey = screenshotHotkey.VirtualKey;
             settings.TaskPrompt = prompt;
             settings.StartWithWindows = startWithWindows;
             settings.UseAdministratorMode = useAdministratorMode;
@@ -360,7 +393,7 @@ public sealed partial class SettingsPage : Page
                     ? "管理员模式已关闭，但当前窗口仍是管理员权限；下次启动恢复普通权限"
                     : "普通权限模式";
             ShowStatus("设置已保存",
-                $"划词快捷键：{hotkey.DisplayText}；自由提问：{askHotkey.DisplayText}；{closeBehavior}；{mode}。启动、提示词与输出设置已应用。");
+                $"划词：{hotkey.DisplayText}；自由提问：{askHotkey.DisplayText}；截图：{screenshotHotkey.DisplayText}；{closeBehavior}；{mode}。");
         }
         catch (Exception ex)
         {
@@ -376,26 +409,16 @@ public sealed partial class SettingsPage : Page
                     rollbackErrors.Add($"启动项未能恢复：{rollbackError.Message}");
                 }
             }
-            if (hotkeyApplied)
+            if (hotkeysApplied)
             {
                 try
                 {
-                    await service.ChangeAsync(previousHotkey);
+                    await service.ChangeAllAsync(previousHotkey, previousAskHotkey, previousScreenshotHotkey);
                 }
                 catch (Exception)
                 {
-                    rollbackErrors.Add($"当前快捷键为 {service.CurrentHotkey.DisplayText}，请重新保存设置。");
-                }
-            }
-            if (askHotkeyApplied)
-            {
-                try
-                {
-                    await service.ChangeAskAsync(previousAskHotkey);
-                }
-                catch (Exception)
-                {
-                    rollbackErrors.Add($"当前自由提问快捷键为 {service.CurrentAskHotkey.DisplayText}，请重新保存设置。");
+                    rollbackErrors.Add(
+                        $"当前快捷键为划词 {service.CurrentHotkey.DisplayText} / 自由提问 {service.CurrentAskHotkey.DisplayText} / 截图 {service.CurrentScreenshotHotkey.DisplayText}，请重新保存设置。");
                 }
             }
             var recovery = rollbackErrors.Count == 0
@@ -482,7 +505,10 @@ public sealed partial class SettingsPage : Page
         [
             ControlCheckBox, AltCheckBox, ShiftCheckBox, WindowsCheckBox, HotkeyKeyComboBox,
             ResetHotkeyButton, AskControlCheckBox, AskAltCheckBox, AskShiftCheckBox, AskWindowsCheckBox,
-            AskHotkeyKeyComboBox, ResetAskHotkeyButton, PromptPresetComboBox, TaskPromptBox, StartWithWindowsToggle,
+            AskHotkeyKeyComboBox, ResetAskHotkeyButton,
+            ScreenshotControlCheckBox, ScreenshotAltCheckBox, ScreenshotShiftCheckBox, ScreenshotWindowsCheckBox,
+            ScreenshotHotkeyKeyComboBox, ResetScreenshotHotkeyButton,
+            PromptPresetComboBox, TaskPromptBox, StartWithWindowsToggle,
             AdministratorModeToggle, AutoElevateToggle, RestartElevatedButton,
             MinimizeToTrayToggle, StreamingToggle, TranslationCacheToggle, TranslationHistoryToggle,
             HistoryLimitComboBox, ClearCacheButton, ClearHistoryButton, SaveSettingsButton

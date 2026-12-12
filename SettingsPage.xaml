@@ -123,7 +123,7 @@
                     <StackPanel Spacing="14">
                         <StackPanel Spacing="3">
                             <TextBlock Text="快捷键" Style="{StaticResource QtSectionTitleStyle}" />
-                            <TextBlock Text="划词助手读取当前选区；自由提问直接打开输入框。两个快捷键不能相同。"
+                            <TextBlock Text="划词助手读取当前选区；自由提问直接打开输入框；截图翻译框选屏幕区域后通过视觉模型处理。三个快捷键不能相同。"
                                        Style="{StaticResource QtCaptionStyle}" />
                         </StackPanel>
                         <Border Style="{StaticResource QtSettingsDividerStyle}" />
@@ -222,6 +222,55 @@
                                     Style="{StaticResource QtPillButtonStyle}" Click="ResetAskHotkey_Click" />
                         </Grid>
                         <TextBlock x:Name="ActiveAskHotkeyTextBlock" FontSize="11" LineHeight="16"
+                                   TextWrapping="Wrap" Foreground="{ThemeResource QtSecondaryTextBrush}" />
+
+                        <Border Style="{StaticResource QtSettingsDividerStyle}" />
+
+                        <Grid ColumnSpacing="16">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Spacing="3">
+                                <TextBlock Text="截图翻译" Style="{StaticResource QtSettingsRowLabelStyle}" />
+                                <TextBlock Text="框选屏幕区域并通过所选视觉模型识别、翻译或执行当前任务。"
+                                           Style="{StaticResource QtSettingsRowDescriptionStyle}" />
+                            </StackPanel>
+                            <Border Grid.Column="1" Padding="10,4" CornerRadius="8"
+                                    VerticalAlignment="Center"
+                                    Background="{ThemeResource QtSegmentTrackBrush}">
+                                <TextBlock x:Name="ScreenshotHotkeyPreviewTextBlock" FontSize="12" FontWeight="SemiBold"
+                                           TextWrapping="Wrap" />
+                            </Border>
+                        </Grid>
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="160" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                                <ToggleButton x:Name="ScreenshotControlCheckBox" Content="Ctrl"
+                                              Style="{StaticResource QtModifierChipStyle}"
+                                              Checked="ScreenshotHotkeyChoice_Changed" Unchecked="ScreenshotHotkeyChoice_Changed" />
+                                <ToggleButton x:Name="ScreenshotAltCheckBox" Content="Alt"
+                                              Style="{StaticResource QtModifierChipStyle}"
+                                              Checked="ScreenshotHotkeyChoice_Changed" Unchecked="ScreenshotHotkeyChoice_Changed" />
+                                <ToggleButton x:Name="ScreenshotShiftCheckBox" Content="Shift"
+                                              Style="{StaticResource QtModifierChipStyle}"
+                                              Checked="ScreenshotHotkeyChoice_Changed" Unchecked="ScreenshotHotkeyChoice_Changed" />
+                                <ToggleButton x:Name="ScreenshotWindowsCheckBox" Content="Win"
+                                              Style="{StaticResource QtModifierChipStyle}"
+                                              Checked="ScreenshotHotkeyChoice_Changed" Unchecked="ScreenshotHotkeyChoice_Changed" />
+                            </StackPanel>
+                            <ComboBox x:Name="ScreenshotHotkeyKeyComboBox" Grid.Column="1" MinWidth="150"
+                                      MaxDropDownHeight="300" DisplayMemberPath="Label" SelectedValuePath="Value"
+                                      SelectionChanged="ScreenshotHotkeyKeyComboBox_SelectionChanged"
+                                      AutomationProperties.Name="截图翻译主键" />
+                            <Button x:Name="ResetScreenshotHotkeyButton" Grid.Column="2" Content="恢复默认"
+                                    Style="{StaticResource QtPillButtonStyle}" Click="ResetScreenshotHotkey_Click" />
+                        </Grid>
+                        <TextBlock x:Name="ActiveScreenshotHotkeyTextBlock" FontSize="11" LineHeight="16"
                                    TextWrapping="Wrap" Foreground="{ThemeResource QtSecondaryTextBrush}" />
                         <TextBlock Text="若快捷键被其他程序占用，保存时会提示；原快捷键不会被停用。"
                                    FontSize="11" LineHeight="16" TextWrapping="Wrap"

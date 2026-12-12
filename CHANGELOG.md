@@ -6,11 +6,13 @@ All notable changes to QuickTranslate are documented here.
 
 ### Added
 
+- Multi-monitor PerMonitorV2 screenshot region capture and vision translation (`Ctrl+Shift+S` by default), with streaming output, LaTeX/Markdown rendering, popup screenshot preview/zoom, follow-up Q&A about the screenshot, tray menu entry, and workbench quick buttons.
 - Local LaTeX formula rendering in quick questions, selection results, follow-up answers, manual results, and history details, without a WebView/browser process.
 - Bounded formula-image caching, background typesetting, theme-aware colors, and literal fallback for unsupported or incomplete formulas.
 
 ### Fixed
 
+- Persisted `AskHotkey`, `ScreenshotHotkey`, `UseAdministratorMode`, and `AutoElevateForProtectedApps` properly in `SettingsService.Load`/`Save`, and supported atomic swapping across all three global hotkeys.
 - Intercepted Enter before the native multiline text box inserts a line break; Shift+Enter still inserts a newline, and IME candidate confirmation remains protected.
 
 ## [1.2.0] - 2026-11-05

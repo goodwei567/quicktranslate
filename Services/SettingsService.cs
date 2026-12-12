@@ -45,7 +45,13 @@ public sealed class SettingsService
                     TaskPrompt = TaskPrompts.Normalize(ReadString(root, "TaskPrompt")),
                     HotkeyModifiers = ReadUInt32(root, "HotkeyModifiers", HotkeyGesture.Default.Modifiers),
                     HotkeyVirtualKey = ReadUInt32(root, "HotkeyVirtualKey", HotkeyGesture.Default.VirtualKey),
+                    AskHotkeyModifiers = ReadUInt32(root, "AskHotkeyModifiers", HotkeyGesture.DefaultAsk.Modifiers),
+                    AskHotkeyVirtualKey = ReadUInt32(root, "AskHotkeyVirtualKey", HotkeyGesture.DefaultAsk.VirtualKey),
+                    ScreenshotHotkeyModifiers = ReadUInt32(root, "ScreenshotHotkeyModifiers", HotkeyGesture.DefaultScreenshot.Modifiers),
+                    ScreenshotHotkeyVirtualKey = ReadUInt32(root, "ScreenshotHotkeyVirtualKey", HotkeyGesture.DefaultScreenshot.VirtualKey),
                     StartWithWindows = ReadBoolean(root, "StartWithWindows", false),
+                    UseAdministratorMode = ReadBoolean(root, "UseAdministratorMode", false),
+                    AutoElevateForProtectedApps = ReadBoolean(root, "AutoElevateForProtectedApps", true),
                     MinimizeToTrayOnClose = ReadBoolean(root, "MinimizeToTrayOnClose", true),
                     EnableStreaming = ReadBoolean(root, "EnableStreaming", true),
                     EnableTranslationCache = ReadBoolean(root, "EnableTranslationCache", true),
@@ -56,6 +62,12 @@ public sealed class SettingsService
                 var hotkey = HotkeyGesture.FromSettings(settings);
                 settings.HotkeyModifiers = hotkey.Modifiers;
                 settings.HotkeyVirtualKey = hotkey.VirtualKey;
+                var askHotkey = HotkeyGesture.FromAskSettings(settings);
+                settings.AskHotkeyModifiers = askHotkey.Modifiers;
+                settings.AskHotkeyVirtualKey = askHotkey.VirtualKey;
+                var screenshotHotkey = HotkeyGesture.FromScreenshotSettings(settings);
+                settings.ScreenshotHotkeyModifiers = screenshotHotkey.Modifiers;
+                settings.ScreenshotHotkeyVirtualKey = screenshotHotkey.VirtualKey;
 
                 // Rewrite once if legacy settings still contain a direct Gemini API key.
                 if (hasLegacyApiKey)
@@ -85,6 +97,8 @@ public sealed class SettingsService
     public void Save(AppSettings settings)
     {
         var hotkey = HotkeyGesture.FromSettings(settings);
+        var askHotkey = HotkeyGesture.FromAskSettings(settings);
+        var screenshotHotkey = HotkeyGesture.FromScreenshotSettings(settings);
         var normalized = new AppSettings
         {
             MagpieBaseUrl = NormalizeBaseUrl(settings.MagpieBaseUrl),
@@ -97,7 +111,13 @@ public sealed class SettingsService
             TaskPrompt = TaskPrompts.Normalize(settings.TaskPrompt),
             HotkeyModifiers = hotkey.Modifiers,
             HotkeyVirtualKey = hotkey.VirtualKey,
+            AskHotkeyModifiers = askHotkey.Modifiers,
+            AskHotkeyVirtualKey = askHotkey.VirtualKey,
+            ScreenshotHotkeyModifiers = screenshotHotkey.Modifiers,
+            ScreenshotHotkeyVirtualKey = screenshotHotkey.VirtualKey,
             StartWithWindows = settings.StartWithWindows,
+            UseAdministratorMode = settings.UseAdministratorMode,
+            AutoElevateForProtectedApps = settings.AutoElevateForProtectedApps,
             MinimizeToTrayOnClose = settings.MinimizeToTrayOnClose,
             EnableStreaming = settings.EnableStreaming,
             EnableTranslationCache = settings.EnableTranslationCache,

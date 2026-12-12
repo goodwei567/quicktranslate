@@ -25,6 +25,8 @@ public sealed class TrayIconService : IDisposable
     private const uint OpenCommand = 1;
     private const uint SettingsCommand = 2;
     private const uint ExitCommand = 3;
+    private const uint ScreenshotCommand = 4;
+    private const uint QuickAskCommand = 5;
     private static readonly UIntPtr SubclassId = new(0x5154);
 
     private readonly IntPtr _windowHandle;
@@ -41,6 +43,8 @@ public sealed class TrayIconService : IDisposable
     private bool _disposed;
 
     public event EventHandler? OpenRequested;
+    public event EventHandler? QuickAskRequested;
+    public event EventHandler? ScreenshotRequested;
     public event EventHandler? SettingsRequested;
     public event EventHandler? ExitRequested;
     public event EventHandler? Unavailable;
@@ -176,6 +180,8 @@ public sealed class TrayIconService : IDisposable
         try
         {
             AppendMenu(menu, 0, new UIntPtr(OpenCommand), "打开 QuickTranslate");
+            AppendMenu(menu, 0, new UIntPtr(QuickAskCommand), "自由提问");
+            AppendMenu(menu, 0, new UIntPtr(ScreenshotCommand), "截图翻译");
             AppendMenu(menu, 0, new UIntPtr(SettingsCommand), "设置");
             AppendMenu(menu, 0x0800, UIntPtr.Zero, null);
             AppendMenu(menu, 0, new UIntPtr(ExitCommand), "退出");
@@ -196,6 +202,12 @@ public sealed class TrayIconService : IDisposable
         {
             case OpenCommand:
                 QueueEvent(() => OpenRequested?.Invoke(this, EventArgs.Empty));
+                break;
+            case QuickAskCommand:
+                QueueEvent(() => QuickAskRequested?.Invoke(this, EventArgs.Empty));
+                break;
+            case ScreenshotCommand:
+                QueueEvent(() => ScreenshotRequested?.Invoke(this, EventArgs.Empty));
                 break;
             case SettingsCommand:
                 QueueEvent(() => SettingsRequested?.Invoke(this, EventArgs.Empty));

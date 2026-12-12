@@ -45,9 +45,26 @@ public sealed partial class MainPage : Page
         {
             await RefreshModelsAsync(_settings.ModelId);
         }
-        if (_isLoaded && !App.Current.GlobalHotkey.IsRegistered)
+        if (_isLoaded)
         {
-            SetStatus($"快捷键 {App.Current.GlobalHotkey.CurrentHotkey.DisplayText} 注册失败，请到设置页面选择其他组合。", isError: true);
+            var hotkeyService = App.Current.GlobalHotkey;
+            var failed = new List<string>();
+            if (!hotkeyService.IsRegistered)
+            {
+                failed.Add($"划词 {hotkeyService.CurrentHotkey.DisplayText}");
+            }
+            if (!hotkeyService.IsAskRegistered)
+            {
+                failed.Add($"自由提问 {hotkeyService.CurrentAskHotkey.DisplayText}");
+            }
+            if (!hotkeyService.IsScreenshotRegistered)
+            {
+                failed.Add($"截图 {hotkeyService.CurrentScreenshotHotkey.DisplayText}");
+            }
+            if (failed.Count > 0)
+            {
+                SetStatus($"快捷键注册失败（{string.Join("、", failed)}），请到设置页面选择其他组合。", isError: true);
+            }
         }
     }
 
@@ -82,6 +99,8 @@ public sealed partial class MainPage : Page
         _settings.HotkeyVirtualKey = saved.HotkeyVirtualKey;
         _settings.AskHotkeyModifiers = saved.AskHotkeyModifiers;
         _settings.AskHotkeyVirtualKey = saved.AskHotkeyVirtualKey;
+        _settings.ScreenshotHotkeyModifiers = saved.ScreenshotHotkeyModifiers;
+        _settings.ScreenshotHotkeyVirtualKey = saved.ScreenshotHotkeyVirtualKey;
         _settings.ReasoningEffortByModel = saved.ReasoningEffortByModel;
         SyncReasoningEffort();
         UpdateTaskPresentation();
@@ -90,11 +109,12 @@ public sealed partial class MainPage : Page
     private void UpdateTaskPresentation()
     {
         var action = TaskPrompts.GetActionName(_settings.TaskPrompt);
-        ShortcutHintTextBlock.Text = $"选中文字按 {HotkeyGesture.FromSettings(_settings).DisplayText} {action}并显示在右上角；" +
-            $"按 {HotkeyGesture.FromAskSettings(_settings).DisplayText} 可直接向 Magpie 提问。";
+        ShortcutHintTextBlock.Text =
+            $"划词按 {HotkeyGesture.FromSettings(_settings).DisplayText}，截图按 {HotkeyGesture.FromScreenshotSettings(_settings).DisplayText}，自由提问按 {HotkeyGesture.FromAskSettings(_settings).DisplayText}。";
         ManualTaskTitleTextBlock.Text = $"手动{action}";
-        TaskHintTextBlock.Text = "使用设置页面中的提示词；结果留在当前页面，不会额外弹窗。";
+        TaskHintTextBlock.Text = "使用设置页面中的提示词；手动结果留在当前页面，截图与自由提问会在置顶弹窗显示。";
         TranslateButton.Content = action;
+        ScreenshotButton.Content = $"截图{action}";
         ResultHeaderTextBlock.Text = TaskPrompts.GetResultLabel(_settings.TaskPrompt);
     }
 
@@ -263,6 +283,19 @@ public sealed partial class MainPage : Page
         }
     }
 
+    private async void ScreenshotButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (App.Current.MainWindow is { } mainWindow)
+        {
+            await mainWindow.StartScreenshotTranslationAsync(hideMainWindow: true);
+        }
+    }
+
+    private void QuickAskButton_Click(object sender, RoutedEventArgs e)
+    {
+        App.Current.MainWindow?.ShowQuickAskForExternalRequest();
+    }
+
     private async void TranslateButton_Click(object sender, RoutedEventArgs e)
     {
         var sourceText = SourceTextBox.Text.Trim();
@@ -332,11 +365,14 @@ public sealed partial class MainPage : Page
         }
         finally
         {
-            _manualTranslationCancellation = null;
+            if (ReferenceEquals(_manualTranslationCancellation, requestCancellation))
+            {
+                _manualTranslationCancellation = null;
+            }
             CancelManualTranslationButton.Visibility = Visibility.Collapsed;
             if (_isLoaded)
             {
-                TranslateButton.IsEnabled = true;
+                TranslateButton.IsEnabled = _manualTranslationCancellation is null;
             }
         }
     }

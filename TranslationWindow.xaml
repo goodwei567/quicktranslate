@@ -39,7 +39,7 @@
 
         <TitleBar x:Name="PopupTitleBar" Title="划词翻译" Height="38">
             <TitleBar.IconSource>
-                <FontIconSource Glyph="&#xE8C1;" />
+                <FontIconSource x:Name="PopupTitleIcon" Glyph="&#xE8C1;" />
             </TitleBar.IconSource>
         </TitleBar>
 
@@ -79,7 +79,7 @@
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <TextBlock Text="原文" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center"
+                        <TextBlock x:Name="SourceHeadingTextBlock" Text="原文" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center"
                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                         <TextBlock x:Name="CharacterCountTextBlock" Grid.Column="1" FontSize="11" VerticalAlignment="Center"
                                    Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
@@ -91,6 +91,12 @@
                                TextWrapping="Wrap" MaxLines="3" TextTrimming="CharacterEllipsis" IsTextSelectionEnabled="True"
                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                IsTextTrimmedChanged="OriginalTextBlock_IsTextTrimmedChanged" />
+                    <Border x:Name="ScreenshotPreviewBorder" Visibility="Collapsed" Margin="0,4,0,0" Padding="6" CornerRadius="10"
+                            BorderThickness="1" BorderBrush="{ThemeResource QtCardStrokeBrush}"
+                            Background="{ThemeResource QtFieldBrush}">
+                        <Image x:Name="ScreenshotPreviewImage" Stretch="Uniform" MaxHeight="140" HorizontalAlignment="Left"
+                               AutomationProperties.Name="截图预览" />
+                    </Border>
                     <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" Margin="0,12,0,4" />
 
                     <CommandBar Background="Transparent" ClosedDisplayMode="Compact" DefaultLabelPosition="Collapsed"

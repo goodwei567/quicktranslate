@@ -76,6 +76,8 @@
                              AcceptsReturn="True" TextWrapping="Wrap" MinHeight="80" />
                     <StackPanel Orientation="Horizontal" Spacing="8">
                         <Button x:Name="TranslateButton" Content="翻译" Style="{StaticResource QtPillButtonStyle}" Click="TranslateButton_Click" />
+                        <Button x:Name="ScreenshotButton" Content="截图翻译" Style="{StaticResource QtPillButtonStyle}" Click="ScreenshotButton_Click" />
+                        <Button x:Name="QuickAskButton" Content="自由提问" Style="{StaticResource QtPillButtonStyle}" Click="QuickAskButton_Click" />
                         <Button x:Name="CancelManualTranslationButton" Content="取消"
                                 Style="{StaticResource QtPillButtonStyle}"
                                 Click="CancelManualTranslationButton_Click" Visibility="Collapsed" />

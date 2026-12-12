@@ -11,6 +11,16 @@ public sealed record HotkeyGesture(uint Modifiers, uint VirtualKey)
 
     public static HotkeyGesture DefaultAsk { get; } = new(Control | Shift, 0x5A);
 
+    public static HotkeyGesture DefaultScreenshot { get; } = new(Control | Shift, 0x53);
+
+    private static readonly HotkeyGesture[] ScreenshotFallbacks =
+    [
+        DefaultScreenshot,
+        new(Control | Shift, 0x58),
+        new(Control | Shift, 0x51),
+        new(Control | Alt, 0x53)
+    ];
+
     public static IReadOnlyList<HotkeyKeyOption> Keys { get; } = Enumerable.Range('A', 26)
         .Select(key => new HotkeyKeyOption((uint)key, ((char)key).ToString()))
         .Concat(Enumerable.Range('0', 10).Select(key => new HotkeyKeyOption((uint)key, ((char)key).ToString())))
@@ -48,8 +58,27 @@ public sealed record HotkeyGesture(uint Modifiers, uint VirtualKey)
 
     public static HotkeyGesture FromAskSettings(AppSettings settings)
     {
+        var selection = FromSettings(settings);
         var gesture = new HotkeyGesture(settings.AskHotkeyModifiers, settings.AskHotkeyVirtualKey);
-        return gesture.ValidationError is null ? gesture : DefaultAsk;
+        if (gesture.ValidationError is null && gesture != selection)
+        {
+            return gesture;
+        }
+
+        return DefaultAsk != selection ? DefaultAsk : new HotkeyGesture(Control | Shift, 0x41);
+    }
+
+    public static HotkeyGesture FromScreenshotSettings(AppSettings settings)
+    {
+        var selection = FromSettings(settings);
+        var ask = FromAskSettings(settings);
+        var gesture = new HotkeyGesture(settings.ScreenshotHotkeyModifiers, settings.ScreenshotHotkeyVirtualKey);
+        if (gesture.ValidationError is null && gesture != selection && gesture != ask)
+        {
+            return gesture;
+        }
+
+        return ScreenshotFallbacks.First(candidate => candidate != selection && candidate != ask);
     }
 }
 

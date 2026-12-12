@@ -21,6 +21,7 @@ public sealed partial class MainWindow : Window
     private readonly DispatcherQueue _dispatcherQueue;
     private readonly GlobalHotkeyService _globalHotkey;
     private readonly SelectionCaptureService _selectionCapture;
+    private readonly ScreenshotCaptureService _screenshotCapture;
     private readonly MagpieTranslationService _translator;
     private readonly MainPage _mainPage;
     private readonly TrayIconService _trayIcon;
@@ -43,6 +44,7 @@ public sealed partial class MainWindow : Window
         _dispatcherQueue = DispatcherQueue.GetForCurrentThread();
         _globalHotkey = App.Current.GlobalHotkey;
         _selectionCapture = App.Current.SelectionCapture;
+        _screenshotCapture = App.Current.ScreenshotCapture;
         _translator = App.Current.Translator;
 
         ExtendsContentIntoTitleBar = true;
@@ -50,7 +52,10 @@ public sealed partial class MainWindow : Window
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico"));
         _globalHotkey.HotkeyPressed += OnHotkeyPressed;
         var startupSettings = App.Current.Settings.Load();
-        _globalHotkey.Start(HotkeyGesture.FromSettings(startupSettings), HotkeyGesture.FromAskSettings(startupSettings));
+        _globalHotkey.Start(
+            HotkeyGesture.FromSettings(startupSettings),
+            HotkeyGesture.FromAskSettings(startupSettings),
+            HotkeyGesture.FromScreenshotSettings(startupSettings));
         RootFrame.Navigate(typeof(MainPage));
         _mainPage = (MainPage)RootFrame.Content;
         SelectSegment(WorkbenchNavigationItem);
@@ -58,6 +63,8 @@ public sealed partial class MainWindow : Window
         ApplyWindowMetrics();
         _trayIcon = new TrayIconService(WindowNative.GetWindowHandle(this), _dispatcherQueue);
         _trayIcon.OpenRequested += OnTrayOpenRequested;
+        _trayIcon.QuickAskRequested += OnTrayQuickAskRequested;
+        _trayIcon.ScreenshotRequested += OnTrayScreenshotRequested;
         _trayIcon.SettingsRequested += OnTraySettingsRequested;
         _trayIcon.ExitRequested += OnTrayExitRequested;
         _trayIcon.Unavailable += OnTrayUnavailable;
@@ -120,7 +127,13 @@ public sealed partial class MainWindow : Window
 
     private void OnTrayOpenRequested(object? sender, EventArgs e) => ShowMainWindow();
 
+    private void OnTrayQuickAskRequested(object? sender, EventArgs e) => ShowQuickAsk(IntPtr.Zero);
+
+    private void OnTrayScreenshotRequested(object? sender, EventArgs e) => _ = TranslateScreenshotAsync(hideMainWindow: false);
+
     private void OnTraySettingsRequested(object? sender, EventArgs e) => ShowMainWindow(openSettings: true);
+
+    public Task StartScreenshotTranslationAsync(bool hideMainWindow = true) => TranslateScreenshotAsync(hideMainWindow);
 
     private void OnTrayExitRequested(object? sender, EventArgs e)
     {
@@ -467,6 +480,92 @@ public sealed partial class MainWindow : Window
         await popup.TranslateAsync(selectedText!, sessionToken);
     }
 
+    private async Task TranslateScreenshotAsync(bool hideMainWindow)
+    {
+        if (_selectionCaptureInProgress || _isClosed)
+        {
+            return;
+        }
+
+        _selectionCaptureInProgress = true;
+        var cancellationToken = _lifetimeCancellation.Token;
+        var page = _mainPage;
+        var hidMainWindow = false;
+        var hidPopup = false;
+        TranslationWindow? popup = null;
+        ScreenshotCaptureResult? capture = null;
+        CancellationToken sessionToken = default;
+        try
+        {
+            if (_translationWindow is { IsClosed: false } existing && existing.AppWindow.IsVisible)
+            {
+                existing.HideForReuse();
+                hidPopup = true;
+            }
+            if (hideMainWindow && AppWindow.IsVisible)
+            {
+                AppWindow.Hide();
+                hidMainWindow = true;
+            }
+
+            if (hidPopup || hidMainWindow)
+            {
+                await Task.Delay(180, cancellationToken);
+            }
+
+            capture = await _screenshotCapture.CaptureRegionAsync(cancellationToken);
+            if (hidMainWindow && !_isClosed)
+            {
+                AppWindow.Show(false);
+                hidMainWindow = false;
+            }
+
+            if (capture is null)
+            {
+                page.SetStatus("截图已取消。");
+                return;
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            popup = EnsureTranslationWindow();
+            popup.PrepareForScreenshot(capture.AnchorPoint, App.Current.Settings.Load());
+            sessionToken = popup.SessionToken;
+            popup.SetSourceScreenshot(capture.PngBytes, capture.Width, capture.Height);
+            popup.Activate();
+            page.SetSourceText(popup.SourceText);
+            page.SetStatus("正在请求 Magpie 识别截图…");
+        }
+        catch (OperationCanceledException) when (!_isClosed)
+        {
+            page.SetStatus("截图已取消。");
+            return;
+        }
+        catch (Exception ex) when (!_isClosed)
+        {
+            page.SetStatus(ex.Message, isError: true);
+            return;
+        }
+        catch (Exception) when (_isClosed)
+        {
+            return;
+        }
+        finally
+        {
+            if (hidMainWindow && !_isClosed)
+            {
+                AppWindow.Show(false);
+            }
+            _selectionCaptureInProgress = false;
+        }
+
+        if (popup is null || popup.IsClosed || _isClosed || capture is null || sessionToken.IsCancellationRequested)
+        {
+            return;
+        }
+
+        await popup.TranslateImageAsync(capture.PngBytes, capture.Width, capture.Height, sessionToken);
+    }
+
     public void ExitForRestart()
     {
         if (_isClosed)
@@ -570,6 +669,10 @@ public sealed partial class MainWindow : Window
             if (e.Action == HotkeyAction.QuickAsk)
             {
                 ShowQuickAsk(e.ForegroundWindow);
+            }
+            else if (e.Action == HotkeyAction.Screenshot)
+            {
+                _ = TranslateScreenshotAsync(hideMainWindow: false);
             }
             else
             {
