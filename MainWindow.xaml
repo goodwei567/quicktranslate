@@ -22,7 +22,7 @@
 
         <TitleBar x:Name="AppTitleBar" Title="QuickTranslate" Height="40">
             <TitleBar.IconSource>
-                <FontIconSource Glyph="&#xE8C1;" />
+                <ImageIconSource ImageSource="Assets/Square44x44Logo.scale-200.png" />
             </TitleBar.IconSource>
         </TitleBar>
 
