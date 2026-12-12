@@ -2,7 +2,7 @@
 
 All notable changes to QuickTranslate are documented here.
 
-## [Unreleased]
+## [1.3.0] - 2026-12-12
 
 ### Added
 
