@@ -38,10 +38,17 @@ public sealed partial class QuickAskWindow : Window
     private bool _isRefreshingModels;
     private bool _modelsLoaded;
     private bool _isComposing;
-    private long _compositionEndedAt = -80;
+    private int _compositionLength;
+    private bool _hadNonEmptyComposition;
+    private bool _suppressCurrentEnterKey;
+    private long _suppressEnterUntilTick;
+    private bool _autoFollowBottom = true;
+    private double _lastScrollOffset;
+    private double _lastScrollableHeight;
     private bool _allowClose;
 
     public bool IsClosed { get; private set; }
+    internal bool IsSending => _isSending;
     public CancellationToken LifetimeToken { get; }
 
     public QuickAskWindow(AppSettings settings, MagpieTranslationService translator)
@@ -54,6 +61,8 @@ public sealed partial class QuickAskWindow : Window
         InitializeComponent();
         _themeSettings = ThemeSettings.CreateForWindowId(AppWindow.Id);
         ConversationItems.ItemsSource = _conversation;
+        BodyScroller.AddHandler(UIElement.PointerWheelChangedEvent,
+            new PointerEventHandler(BodyScroller_PointerWheelChanged), handledEventsToo: true);
 
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(PopupTitleBar);
@@ -84,6 +93,11 @@ public sealed partial class QuickAskWindow : Window
 
         _settings = CloneSettings(settings);
         _settings.TargetLanguage = _targetLanguage.CurrentLanguage;
+        if (ConversationItems.ItemsSource is null)
+        {
+            ConversationItems.ItemsSource = _conversation;
+            ScrollToLatest();
+        }
         SyncModelSelection();
         if (!_modelsLoaded)
         {
@@ -92,6 +106,7 @@ public sealed partial class QuickAskWindow : Window
         AskErrorBar.IsOpen = string.IsNullOrWhiteSpace(_settings.ModelId);
         AskErrorBar.Message = "还没有选择模型。请先到设置页连接 Magpie 并选择一个模型。";
         EmptyStatePanel.Visibility = _conversation.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        ResetImeState();
         PlaceAtTopRight(sourceWindow);
     }
 
@@ -293,13 +308,18 @@ public sealed partial class QuickAskWindow : Window
         }
 
         AskErrorBar.IsOpen = false;
+        _autoFollowBottom = true;
         var turn = new ConversationTurn(question);
         _conversation.Add(turn);
         EmptyStatePanel.Visibility = Visibility.Collapsed;
         QuestionTextBox.Text = string.Empty;
+        ResetImeState();
+        ScrollToLatest(animated: false);
         await AnswerAsync(turn);
-        ScrollToLatest();
-        _ = FocusComposerAsync();
+        if (!IsClosed && !ReferenceEquals(FocusManager.GetFocusedElement(RootGrid.XamlRoot), QuestionTextBox))
+        {
+            _ = FocusComposerAsync();
+        }
     }
 
     private async Task AnswerAsync(ConversationTurn turn)
@@ -317,36 +337,24 @@ public sealed partial class QuickAskWindow : Window
         {
             var messages = BuildMessages(turn);
             var settings = CloneSettings(_settings);
-            var builder = new StringBuilder();
-            var lastPreviewAt = 0L;
+            string answer;
             if (settings.EnableStreaming)
             {
-                var containsMath = false;
-                await foreach (var chunk in _translator.StreamChatAsync(messages, settings, token)
-                                   .WithCancellation(token))
+                using var buffer = new StreamingTextBuffer(DispatcherQueue, text =>
                 {
-                    token.ThrowIfCancellationRequested();
-                    if (!containsMath && chunk.IndexOfAny(['$', '\\']) >= 0)
+                    if (!IsClosed)
                     {
-                        containsMath = true;
+                        turn.UpdateAnswer(text);
                     }
-                    builder.Append(chunk);
-                    var now = Environment.TickCount64;
-                    var interval = containsMath ? 180 : 80;
-                    if (now - lastPreviewAt >= interval)
-                    {
-                        turn.UpdateAnswer(builder.ToString());
-                        lastPreviewAt = now;
-                    }
-                }
+                });
+                answer = (await buffer.ConsumeAsync(_translator.StreamChatAsync(messages, settings, token), token)).Trim();
             }
             else
             {
-                builder.Append(await _translator.ChatAsync(messages, settings, token));
+                answer = (await _translator.ChatAsync(messages, settings, token)).Trim();
             }
 
             token.ThrowIfCancellationRequested();
-            var answer = builder.ToString().Trim();
             if (answer.Length == 0)
             {
                 throw new InvalidOperationException("Magpie 返回了空回答。");
@@ -368,6 +376,7 @@ public sealed partial class QuickAskWindow : Window
             if (!IsClosed)
             {
                 _isSending = false;
+                if (!AppWindow.IsVisible) App.Current.MainWindow?.ScheduleIdleCleanup();
                 CancelButton.Visibility = Visibility.Collapsed;
                 UpdateComposerState();
             }
@@ -377,8 +386,7 @@ public sealed partial class QuickAskWindow : Window
     private List<ChatMessage> BuildMessages(ConversationTurn current)
     {
         var messages = new List<ChatMessage>();
-        foreach (var turn in _conversation.Where(item => item != current && !string.IsNullOrEmpty(item.Answer))
-                     .TakeLast(MaxHistoryTurns))
+        foreach (var turn in ConversationTurn.CompletedBefore(_conversation, current).TakeLast(MaxHistoryTurns))
         {
             messages.Add(new ChatMessage("user", turn.Question));
             messages.Add(new ChatMessage("assistant", turn.Answer));
@@ -405,8 +413,8 @@ public sealed partial class QuickAskWindow : Window
             return;
         }
 
+        _autoFollowBottom = true;
         await AnswerAsync(turn);
-        ScrollToLatest();
     }
 
     private void NewConversationButton_Click(object sender, RoutedEventArgs e)
@@ -438,6 +446,7 @@ public sealed partial class QuickAskWindow : Window
 
     private void QuestionTextBox_LostFocus(object sender, RoutedEventArgs e)
     {
+        ResetImeState();
         if (!IsClosed)
         {
             ComposerFocusRing.Opacity = 0;
@@ -454,36 +463,95 @@ public sealed partial class QuickAskWindow : Window
         SendButton.IsEnabled = !_isSending && !string.IsNullOrWhiteSpace(QuestionTextBox.Text);
     }
 
-    private void QuestionTextBox_TextCompositionStarted(TextBox sender, TextCompositionStartedEventArgs args) =>
+    private void ResetImeState()
+    {
+        _isComposing = false;
+        _compositionLength = 0;
+        _hadNonEmptyComposition = false;
+        _suppressCurrentEnterKey = false;
+        _suppressEnterUntilTick = 0;
+    }
+
+    private void QuestionTextBox_TextCompositionStarted(TextBox sender, TextCompositionStartedEventArgs args)
+    {
         _isComposing = true;
+        _compositionLength = args.Length;
+        _hadNonEmptyComposition = args.Length > 0;
+    }
+
+    private void QuestionTextBox_TextCompositionChanged(TextBox sender, TextCompositionChangedEventArgs args)
+    {
+        _compositionLength = args.Length;
+        if (args.Length > 0)
+        {
+            _isComposing = true;
+            _hadNonEmptyComposition = true;
+        }
+    }
 
     private void QuestionTextBox_TextCompositionEnded(TextBox sender, TextCompositionEndedEventArgs args)
     {
+        var hadActiveComposition = _hadNonEmptyComposition || _compositionLength > 0 || args.Length > 0;
+        var isEnterDown = (InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Enter) & CoreVirtualKeyStates.Down) != 0;
         _isComposing = false;
-        _compositionEndedAt = Environment.TickCount64;
+        _compositionLength = 0;
+        _hadNonEmptyComposition = false;
+        if (hadActiveComposition && isEnterDown)
+        {
+            _suppressCurrentEnterKey = true;
+            _suppressEnterUntilTick = Environment.TickCount64 + 80;
+        }
+        else
+        {
+            _suppressCurrentEnterKey = false;
+            _suppressEnterUntilTick = 0;
+        }
     }
 
-    private async void RootGrid_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
+    private void QuestionTextBox_PreviewKeyUp(object sender, KeyRoutedEventArgs e)
     {
-        if (e.Key == VirtualKey.Enter &&
-            ReferenceEquals(FocusManager.GetFocusedElement(RootGrid.XamlRoot), QuestionTextBox))
+        if (e.Key == VirtualKey.Enter)
         {
-            if (_isComposing ||
-                (InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift) & CoreVirtualKeyStates.Down) != 0)
-            {
-                return;
-            }
+            _suppressCurrentEnterKey = false;
+            _suppressEnterUntilTick = 0;
+        }
+    }
 
-            // Intercept before TextBox inserts a newline, including immediately after an IME commit.
-            e.Handled = true;
-            if (!e.KeyStatus.WasKeyDown && Environment.TickCount64 - _compositionEndedAt >= 80)
-            {
-                await SendAsync();
-            }
+    private async void QuestionTextBox_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key != VirtualKey.Enter)
+        {
             return;
         }
 
-        if (e.Key == VirtualKey.Escape && !_isComposing)
+        if ((InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift) & CoreVirtualKeyStates.Down) != 0)
+        {
+            return;
+        }
+
+        if (_isComposing && _compositionLength > 0)
+        {
+            return;
+        }
+
+        // Intercept before TextBox inserts a newline.
+        e.Handled = true;
+        if (_suppressCurrentEnterKey && Environment.TickCount64 < _suppressEnterUntilTick)
+        {
+            return;
+        }
+
+        _suppressCurrentEnterKey = false;
+        _suppressEnterUntilTick = 0;
+        if (!e.KeyStatus.WasKeyDown)
+        {
+            await SendAsync();
+        }
+    }
+
+    private void RootGrid_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key == VirtualKey.Escape && !(_isComposing && _compositionLength > 0))
         {
             e.Handled = true;
             HideForReuse();
@@ -497,7 +565,18 @@ public sealed partial class QuickAskWindow : Window
             return;
         }
 
+        ResetImeState();
         AppWindow.Hide();
+        App.Current.MainWindow?.ScheduleIdleCleanup();
+    }
+
+    internal void ReleaseHiddenContent()
+    {
+        // Keep the draft, in-flight answer and any manually selected scroll position.
+        if (!IsClosed && !AppWindow.IsVisible && !_isSending && _autoFollowBottom)
+        {
+            ConversationItems.ItemsSource = null;
+        }
     }
 
     public void CloseForShutdown()
@@ -523,19 +602,55 @@ public sealed partial class QuickAskWindow : Window
         HideForReuse();
     }
 
-    private void ScrollToLatest()
+    private void ScrollToLatest(bool animated = false)
     {
         DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
         {
             if (!IsClosed)
             {
-                BodyScroller.ChangeView(null, BodyScroller.ScrollableHeight, null, false);
+                var target = BodyScroller.ScrollableHeight;
+                BodyScroller.ChangeView(null, target, null, disableAnimation: !animated);
+                _lastScrollOffset = target;
+                _lastScrollableHeight = target;
                 LatestButton.Visibility = Visibility.Collapsed;
             }
         });
     }
 
-    private void LatestButton_Click(object sender, RoutedEventArgs e) => ScrollToLatest();
+    private void LatestButton_Click(object sender, RoutedEventArgs e)
+    {
+        _autoFollowBottom = true;
+        ScrollToLatest(animated: true);
+    }
+
+    private void BodyScroller_PointerWheelChanged(object sender, PointerRoutedEventArgs e)
+    {
+        if (e.GetCurrentPoint(BodyScroller).Properties.MouseWheelDelta > 0)
+        {
+            _autoFollowBottom = false;
+        }
+    }
+
+    private void BodyContentPanel_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (IsClosed || !_autoFollowBottom)
+        {
+            return;
+        }
+
+        var target = BodyScroller.ScrollableHeight;
+        if (target > 0 && Math.Abs(target - BodyScroller.VerticalOffset) > 0.5)
+        {
+            BodyScroller.ChangeView(null, target, null, disableAnimation: true);
+            _lastScrollOffset = target;
+            _lastScrollableHeight = target;
+        }
+
+        if (LatestButton.Visibility != Visibility.Collapsed)
+        {
+            LatestButton.Visibility = Visibility.Collapsed;
+        }
+    }
 
     private void BodyScroller_ViewChanged(object sender, ScrollViewerViewChangedEventArgs e)
     {
@@ -544,10 +659,29 @@ public sealed partial class QuickAskWindow : Window
             return;
         }
 
-        var remaining = BodyScroller.ScrollableHeight - BodyScroller.VerticalOffset;
-        LatestButton.Visibility = remaining > 40 && _conversation.Count > 0
+        var offset = BodyScroller.VerticalOffset;
+        var scrollable = BodyScroller.ScrollableHeight;
+        var remaining = scrollable - offset;
+
+        if (offset < _lastScrollOffset - 2 && scrollable >= _lastScrollableHeight - 2 && remaining > 20)
+        {
+            _autoFollowBottom = false;
+        }
+        else if (remaining <= 16)
+        {
+            _autoFollowBottom = true;
+        }
+
+        _lastScrollOffset = offset;
+        _lastScrollableHeight = scrollable;
+
+        var desiredVisibility = remaining > 40 && _conversation.Count > 0
             ? Visibility.Visible
             : Visibility.Collapsed;
+        if (LatestButton.Visibility != desiredVisibility)
+        {
+            LatestButton.Visibility = desiredVisibility;
+        }
     }
 
     private void RootGrid_SizeChanged(object sender, SizeChangedEventArgs e)

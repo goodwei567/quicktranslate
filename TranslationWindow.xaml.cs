@@ -1,6 +1,5 @@
 using System.Collections.ObjectModel;
 using System.Runtime.InteropServices;
-using System.Runtime.InteropServices.WindowsRuntime;
 using System.Text;
 using Microsoft.UI;
 using Microsoft.UI.Dispatching;
@@ -15,7 +14,6 @@ using QuickTranslate.Models;
 using QuickTranslate.Services;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Graphics;
-using Windows.Storage.Streams;
 using Windows.UI.Core;
 using WinRT.Interop;
 using VirtualKey = Windows.System.VirtualKey;
@@ -37,6 +35,7 @@ public sealed partial class TranslationWindow : Window
     private string _original = string.Empty;
     private string _translation = string.Empty;
     private byte[]? _sourceImagePng;
+    private CancellationToken _previewToken;
     private int _sourceImageWidth;
     private int _sourceImageHeight;
     private bool _isScreenshotMode;
@@ -45,9 +44,15 @@ public sealed partial class TranslationWindow : Window
     private bool _isTranslating = true;
     private bool _isAnswering;
     private bool _isComposing;
+    private int _compositionLength;
+    private bool _hadNonEmptyComposition;
+    private bool _suppressCurrentEnterKey;
+    private long _suppressEnterUntilTick;
+    private bool _autoFollowBottom;
+    private double _lastScrollOffset;
+    private double _lastScrollableHeight;
     private bool _originalExpanded;
     private bool _allowClose;
-    private long _compositionEndedAt = -80;
     private int _languageRevision;
     private bool _syncingPreset;
 
@@ -78,6 +83,8 @@ public sealed partial class TranslationWindow : Window
         LifetimeToken = _lifetimeCancellation.Token;
         InitializeComponent();
         _themeSettings = ThemeSettings.CreateForWindowId(AppWindow.Id);
+        BodyScroller.AddHandler(UIElement.PointerWheelChangedEvent,
+            new PointerEventHandler(BodyScroller_PointerWheelChanged), handledEventsToo: true);
 
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(PopupTitleBar);
@@ -146,6 +153,7 @@ public sealed partial class TranslationWindow : Window
         ExpandOriginalButton.Content = "展开";
         ExpandOriginalButton.Visibility = Visibility.Collapsed;
         CharacterCountTextBlock.Text = string.Empty;
+        TranslationTextBlock.IsStreaming = false;
         TranslationTextBlock.SourceText = string.Empty;
         TranslationTextBlock.Visibility = Visibility.Collapsed;
         TranslationErrorBar.IsOpen = false;
@@ -161,10 +169,14 @@ public sealed partial class TranslationWindow : Window
         LoadingPanel.Visibility = Visibility.Visible;
         TranslationProgressRing.IsActive = true;
         QuestionTextBox.Text = string.Empty;
+        ResetImeState();
         QuestionTextBox.IsEnabled = false;
         AskButton.IsEnabled = false;
         ComposerStatusTextBlock.Text = "读取选区中";
         LatestButton.Visibility = Visibility.Collapsed;
+        _autoFollowBottom = false;
+        _lastScrollOffset = 0;
+        _lastScrollableHeight = 0;
 
         TargetLanguageComboBox.SelectedItem = _targetLanguage.CurrentLanguage;
         UpdateTaskPresentation();
@@ -202,6 +214,7 @@ public sealed partial class TranslationWindow : Window
         ExpandOriginalButton.Content = "放大";
         ExpandOriginalButton.Visibility = Visibility.Collapsed;
         CharacterCountTextBlock.Text = string.Empty;
+        TranslationTextBlock.IsStreaming = false;
         TranslationTextBlock.SourceText = string.Empty;
         TranslationTextBlock.Visibility = Visibility.Collapsed;
         TranslationErrorBar.IsOpen = false;
@@ -217,10 +230,14 @@ public sealed partial class TranslationWindow : Window
         LoadingPanel.Visibility = Visibility.Visible;
         TranslationProgressRing.IsActive = true;
         QuestionTextBox.Text = string.Empty;
+        ResetImeState();
         QuestionTextBox.IsEnabled = false;
         AskButton.IsEnabled = false;
         ComposerStatusTextBlock.Text = "识别截图中";
         LatestButton.Visibility = Visibility.Collapsed;
+        _autoFollowBottom = false;
+        _lastScrollOffset = 0;
+        _lastScrollableHeight = 0;
 
         TargetLanguageComboBox.SelectedItem = _targetLanguage.CurrentLanguage;
         UpdateTaskPresentation();
@@ -236,9 +253,21 @@ public sealed partial class TranslationWindow : Window
         }
 
         BeginNewSession();
+        ResetImeState();
+        AppWindow.Hide();
         _sourceImagePng = null;
         ScreenshotPreviewImage.Source = null;
-        AppWindow.Hide();
+        _original = _translation = string.Empty;
+        _historyEntryId = null;
+        _isTranslating = false;
+        LastError = null;
+        _conversation.Clear();
+        OriginalTextBlock.Text = QuestionTextBox.Text = string.Empty;
+        TranslationTextBlock.SourceText = string.Empty;
+        TranslationTextBlock.IsStreaming = false;
+        TranslationProgressRing.IsActive = false;
+        TranslationErrorBar.Message = string.Empty;
+        App.Current.MainWindow?.ScheduleIdleCleanup();
     }
 
     public void CloseForShutdown()
@@ -458,6 +487,9 @@ public sealed partial class TranslationWindow : Window
         _conversation.Clear();
         ConversationHeading.Visibility = Visibility.Collapsed;
         LatestButton.Visibility = Visibility.Collapsed;
+        _autoFollowBottom = false;
+        _lastScrollOffset = 0;
+        _lastScrollableHeight = 0;
         if (!string.IsNullOrWhiteSpace(pendingQuestion) && string.IsNullOrWhiteSpace(QuestionTextBox.Text))
         {
             QuestionTextBox.Text = pendingQuestion;
@@ -539,7 +571,8 @@ public sealed partial class TranslationWindow : Window
         }
 
         var isNewImage = !ReferenceEquals(_sourceImagePng, pngBytes);
-        var shouldReloadPreview = isNewImage || ScreenshotPreviewImage.Source is null;
+        // Preparing the popup and starting translation may both target the same pending preview.
+        var shouldReloadPreview = isNewImage || (ScreenshotPreviewImage.Source is null && _previewToken != SessionToken);
         _isScreenshotMode = true;
         _sourceImagePng = pngBytes;
         _sourceImageWidth = width;
@@ -573,31 +606,44 @@ public sealed partial class TranslationWindow : Window
         UpdateTaskPresentation();
         if (shouldReloadPreview)
         {
-            _ = LoadScreenshotPreviewAsync(pngBytes);
+            _previewToken = SessionToken;
+            _ = LoadScreenshotPreviewAsync(pngBytes, width, height, _previewToken);
         }
         TranslationStateChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    private async Task LoadScreenshotPreviewAsync(byte[] pngBytes)
+    private async Task LoadScreenshotPreviewAsync(byte[] pngBytes, int width, int height, CancellationToken token)
     {
         try
         {
-            using var stream = new InMemoryRandomAccessStream();
-            await stream.WriteAsync(pngBytes.AsBuffer()).AsTask(LifetimeToken);
-            stream.Seek(0);
+            // Limit the preview surface only. The model still receives the original PNG.
+            using var stream = new MemoryStream(pngBytes, writable: false).AsRandomAccessStream();
             var bitmap = new BitmapImage();
-            await bitmap.SetSourceAsync(stream).AsTask(LifetimeToken);
-            if (!IsClosed && ReferenceEquals(_sourceImagePng, pngBytes))
+            const int maxEdge = 1024;
+            if (width >= height && width > maxEdge)
+            {
+                bitmap.DecodePixelWidth = maxEdge;
+            }
+            else if (height > maxEdge)
+            {
+                bitmap.DecodePixelHeight = maxEdge;
+            }
+            await bitmap.SetSourceAsync(stream).AsTask(token);
+            if (!token.IsCancellationRequested && !IsClosed && ReferenceEquals(_sourceImagePng, pngBytes))
             {
                 ScreenshotPreviewImage.Source = bitmap;
             }
         }
-        catch (OperationCanceledException) when (IsClosed)
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
         }
         catch (Exception)
         {
             // Preview failure should not block screenshot processing.
+        }
+        finally
+        {
+            if (_previewToken == token) _previewToken = default;
         }
     }
 
@@ -704,8 +750,6 @@ public sealed partial class TranslationWindow : Window
         using var requestCancellation = CancellationTokenSource.CreateLinkedTokenSource(LifetimeToken, languageToken, cancellationToken);
         var token = requestCancellation.Token;
         _activeRequestCancellation = requestCancellation;
-        var builder = new StringBuilder();
-        var lastPreviewAt = 0L;
         try
         {
             // A replacement popup cancels the old one, then waits for the shared service gate to release.
@@ -719,39 +763,32 @@ public sealed partial class TranslationWindow : Window
             }
 
             token.ThrowIfCancellationRequested();
+            string result;
             if (settings.EnableStreaming)
             {
-                var containsMath = false;
-                await foreach (var chunk in streamRequest(token).WithCancellation(token))
+                TranslationTextBlock.IsStreaming = true;
+                using var buffer = new StreamingTextBuffer(DispatcherQueue, text =>
                 {
-                    token.ThrowIfCancellationRequested();
-                    if (!containsMath && chunk.IndexOfAny(['$', '\\']) >= 0)
+                    if (!IsClosed && revision == _languageRevision)
                     {
-                        containsMath = true;
+                        UpdateStreamingPreview(text);
                     }
-                    builder.Append(chunk);
-                    var now = Environment.TickCount64;
-                    var interval = containsMath ? 180 : 80;
-                    if (now - lastPreviewAt >= interval)
-                    {
-                        UpdateStreamingPreview(builder.ToString());
-                        lastPreviewAt = now;
-                    }
-                }
+                });
+                result = (await buffer.ConsumeAsync(streamRequest(token), token)).Trim();
             }
             else
             {
-                builder.Append(await singleRequest(token));
+                result = (await singleRequest(token)).Trim();
             }
 
             token.ThrowIfCancellationRequested();
-            var result = builder.ToString().Trim();
             if (result.Length == 0)
             {
                 throw new InvalidOperationException("Magpie 返回了空结果。");
             }
 
             _translation = result;
+            TranslationTextBlock.IsStreaming = false;
             TranslationTextBlock.SourceText = result;
             TranslationTextBlock.Visibility = Visibility.Visible;
             LoadingPanel.Visibility = Visibility.Collapsed;
@@ -782,10 +819,14 @@ public sealed partial class TranslationWindow : Window
         }
         finally
         {
-            _activeRequestCancellation = null;
+            if (ReferenceEquals(_activeRequestCancellation, requestCancellation))
+            {
+                _activeRequestCancellation = null;
+            }
             if (!IsClosed && revision == _languageRevision)
             {
                 _isTranslating = false;
+                TranslationTextBlock.IsStreaming = false;
                 LoadingPanel.Visibility = Visibility.Collapsed;
                 TranslationProgressRing.IsActive = false;
                 CancelTranslationButton.Visibility = Visibility.Collapsed;
@@ -910,12 +951,14 @@ public sealed partial class TranslationWindow : Window
             return Task.CompletedTask;
         }
 
+        _autoFollowBottom = true;
         var turn = new ConversationTurn(question);
         _conversation.Add(turn);
         ConversationHeading.Visibility = Visibility.Visible;
         QuestionTextBox.Text = string.Empty;
+        ResetImeState();
         _pendingRequest = AnswerAsync(turn);
-        ScrollToLatest();
+        ScrollToLatest(animated: false);
         return _pendingRequest;
     }
 
@@ -932,63 +975,52 @@ public sealed partial class TranslationWindow : Window
         UpdateComposerState();
         try
         {
-            var history = string.Join("\n\n", _conversation.TakeWhile(entry => entry != turn)
-                .Where(entry => !entry.IsPending && !string.IsNullOrEmpty(entry.Answer))
+            var history = string.Join("\n\n", ConversationTurn.CompletedBefore(_conversation, turn)
                 .Select(entry => $"你：{entry.Question}\n\n助手：{entry.Answer}"));
             var settings = SnapshotSettings();
-            var builder = new StringBuilder();
-            var lastPreviewAt = 0L;
             var isScreenshot = _isScreenshotMode && _sourceImagePng is { Length: > 0 };
+            string answer;
             if (settings.EnableStreaming)
             {
-                var containsMath = false;
                 var stream = isScreenshot
                     ? _translator.StreamAskAboutImageAsync(_sourceImagePng!, _translation, history, turn.Question, settings, token)
                     : _translator.StreamAskAsync(_original, _translation, history, turn.Question, settings, token);
-                await foreach (var chunk in stream.WithCancellation(token))
+                using var buffer = new StreamingTextBuffer(DispatcherQueue, text =>
                 {
-                    token.ThrowIfCancellationRequested();
-                    if (!containsMath && chunk.IndexOfAny(['$', '\\']) >= 0)
+                    if (!IsClosed && revision == _languageRevision)
                     {
-                        containsMath = true;
+                        turn.UpdateAnswer(text);
                     }
-                    builder.Append(chunk);
-                    var now = Environment.TickCount64;
-                    var interval = containsMath ? 180 : 80;
-                    if (now - lastPreviewAt >= interval)
-                    {
-                        turn.UpdateAnswer(builder.ToString());
-                        lastPreviewAt = now;
-                    }
-                }
+                });
+                answer = (await buffer.ConsumeAsync(stream, token)).Trim();
             }
             else
             {
-                builder.Append(isScreenshot
+                answer = (isScreenshot
                     ? await _translator.AskAboutImageAsync(_sourceImagePng!, _translation, history, turn.Question, settings, token)
-                    : await _translator.AskAsync(_original, _translation, history, turn.Question, settings, token));
+                    : await _translator.AskAsync(_original, _translation, history, turn.Question, settings, token)).Trim();
             }
 
             token.ThrowIfCancellationRequested();
-            var answer = builder.ToString().Trim();
             if (answer.Length == 0)
             {
                 throw new InvalidOperationException("Magpie 返回了空回答。");
             }
 
+            var wasFollowing = _autoFollowBottom;
             var readingOffset = BodyScroller.VerticalOffset;
             turn.Complete(answer);
-            // Changing the answer's height must not let native scroll anchoring move the reader.
-            BodyScroller.UpdateLayout();
-            BodyScroller.ChangeView(null, readingOffset, null, true);
-            DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
+            if (!wasFollowing)
             {
-                if (!IsClosed)
+                DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
                 {
-                    BodyScroller.UpdateLayout();
-                    UpdateLatestButtonVisibility();
-                }
-            });
+                    if (!IsClosed && !_autoFollowBottom)
+                    {
+                        BodyScroller.ChangeView(null, readingOffset, null, true);
+                        UpdateLatestButtonVisibility();
+                    }
+                });
+            }
         }
         catch (OperationCanceledException) when (IsClosed || revision != _languageRevision)
         {
@@ -1002,7 +1034,10 @@ public sealed partial class TranslationWindow : Window
         }
         finally
         {
-            _activeRequestCancellation = null;
+            if (ReferenceEquals(_activeRequestCancellation, requestCancellation))
+            {
+                _activeRequestCancellation = null;
+            }
             if (!IsClosed && revision == _languageRevision)
             {
                 _isAnswering = false;
@@ -1016,6 +1051,7 @@ public sealed partial class TranslationWindow : Window
     {
         if (!_isTranslating && !_isAnswering && !IsClosed && sender is FrameworkElement { DataContext: ConversationTurn turn })
         {
+            _autoFollowBottom = true;
             _pendingRequest = AnswerAsync(turn);
             await _pendingRequest;
         }
@@ -1051,41 +1087,102 @@ public sealed partial class TranslationWindow : Window
 
     private void QuestionTextBox_LostFocus(object sender, RoutedEventArgs e)
     {
+        ResetImeState();
         if (!IsClosed)
         {
             ComposerFocusRing.Opacity = 0;
         }
     }
 
-    private void QuestionTextBox_TextCompositionStarted(TextBox sender, TextCompositionStartedEventArgs args) => _isComposing = true;
+    private void ResetImeState()
+    {
+        _isComposing = false;
+        _compositionLength = 0;
+        _hadNonEmptyComposition = false;
+        _suppressCurrentEnterKey = false;
+        _suppressEnterUntilTick = 0;
+    }
+
+    private void QuestionTextBox_TextCompositionStarted(TextBox sender, TextCompositionStartedEventArgs args)
+    {
+        _isComposing = true;
+        _compositionLength = args.Length;
+        _hadNonEmptyComposition = args.Length > 0;
+    }
+
+    private void QuestionTextBox_TextCompositionChanged(TextBox sender, TextCompositionChangedEventArgs args)
+    {
+        _compositionLength = args.Length;
+        if (args.Length > 0)
+        {
+            _isComposing = true;
+            _hadNonEmptyComposition = true;
+        }
+    }
 
     private void QuestionTextBox_TextCompositionEnded(TextBox sender, TextCompositionEndedEventArgs args)
     {
+        var hadActiveComposition = _hadNonEmptyComposition || _compositionLength > 0 || args.Length > 0;
+        var isEnterDown = (InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Enter) & CoreVirtualKeyStates.Down) != 0;
         _isComposing = false;
-        _compositionEndedAt = Environment.TickCount64;
+        _compositionLength = 0;
+        _hadNonEmptyComposition = false;
+        if (hadActiveComposition && isEnterDown)
+        {
+            _suppressCurrentEnterKey = true;
+            _suppressEnterUntilTick = Environment.TickCount64 + 80;
+        }
+        else
+        {
+            _suppressCurrentEnterKey = false;
+            _suppressEnterUntilTick = 0;
+        }
     }
 
-    private async void RootGrid_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
+    private void QuestionTextBox_PreviewKeyUp(object sender, KeyRoutedEventArgs e)
     {
-        if (e.Key == VirtualKey.Enter &&
-            ReferenceEquals(FocusManager.GetFocusedElement(RootGrid.XamlRoot), QuestionTextBox))
+        if (e.Key == VirtualKey.Enter)
         {
-            if (_isComposing ||
-                (InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift) & CoreVirtualKeyStates.Down) != 0)
-            {
-                return;
-            }
+            _suppressCurrentEnterKey = false;
+            _suppressEnterUntilTick = 0;
+        }
+    }
 
-            // Intercept before TextBox inserts a newline, including immediately after an IME commit.
-            e.Handled = true;
-            if (!e.KeyStatus.WasKeyDown && Environment.TickCount64 - _compositionEndedAt >= 80)
-            {
-                await AskAsync();
-            }
+    private async void QuestionTextBox_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key != VirtualKey.Enter)
+        {
             return;
         }
 
-        if (e.Key == VirtualKey.Escape && !_isComposing)
+        if ((InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift) & CoreVirtualKeyStates.Down) != 0)
+        {
+            return;
+        }
+
+        if (_isComposing && _compositionLength > 0)
+        {
+            return;
+        }
+
+        // Intercept before TextBox inserts a newline.
+        e.Handled = true;
+        if (_suppressCurrentEnterKey && Environment.TickCount64 < _suppressEnterUntilTick)
+        {
+            return;
+        }
+
+        _suppressCurrentEnterKey = false;
+        _suppressEnterUntilTick = 0;
+        if (!e.KeyStatus.WasKeyDown)
+        {
+            await AskAsync();
+        }
+    }
+
+    private void RootGrid_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key == VirtualKey.Escape && !(_isComposing && _compositionLength > 0))
         {
             e.Handled = true;
             if (TargetLanguageComboBox.IsDropDownOpen)
@@ -1132,27 +1229,90 @@ public sealed partial class TranslationWindow : Window
         }
     }
 
-    private void ScrollToLatest()
+    private void ScrollToLatest(bool animated = false)
     {
         DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
         {
             if (!IsClosed)
             {
-                BodyScroller.UpdateLayout();
-                BodyScroller.ChangeView(null, BodyScroller.ScrollableHeight, null, true);
+                var target = BodyScroller.ScrollableHeight;
+                BodyScroller.ChangeView(null, target, null, disableAnimation: !animated);
+                _lastScrollOffset = target;
+                _lastScrollableHeight = target;
+                LatestButton.Visibility = Visibility.Collapsed;
             }
         });
     }
 
-    private void LatestButton_Click(object sender, RoutedEventArgs e) => ScrollToLatest();
+    private void LatestButton_Click(object sender, RoutedEventArgs e)
+    {
+        _autoFollowBottom = true;
+        ScrollToLatest(animated: true);
+    }
+
+    private void BodyScroller_PointerWheelChanged(object sender, PointerRoutedEventArgs e)
+    {
+        if (e.GetCurrentPoint(BodyScroller).Properties.MouseWheelDelta > 0)
+        {
+            _autoFollowBottom = false;
+        }
+    }
+
+    private void BodyContentPanel_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (IsClosed || !_autoFollowBottom)
+        {
+            return;
+        }
+
+        var target = BodyScroller.ScrollableHeight;
+        if (target > 0 && Math.Abs(target - BodyScroller.VerticalOffset) > 0.5)
+        {
+            BodyScroller.ChangeView(null, target, null, disableAnimation: true);
+            _lastScrollOffset = target;
+            _lastScrollableHeight = target;
+        }
+
+        if (LatestButton.Visibility != Visibility.Collapsed)
+        {
+            LatestButton.Visibility = Visibility.Collapsed;
+        }
+    }
 
     private void BodyScroller_ViewChanged(object sender, ScrollViewerViewChangedEventArgs e)
-        => UpdateLatestButtonVisibility();
+    {
+        if (IsClosed)
+        {
+            return;
+        }
+
+        var offset = BodyScroller.VerticalOffset;
+        var scrollable = BodyScroller.ScrollableHeight;
+        var remaining = scrollable - offset;
+
+        if (offset < _lastScrollOffset - 2 && scrollable >= _lastScrollableHeight - 2 && remaining > 20)
+        {
+            _autoFollowBottom = false;
+        }
+        else if (remaining <= 16)
+        {
+            _autoFollowBottom = true;
+        }
+
+        _lastScrollOffset = offset;
+        _lastScrollableHeight = scrollable;
+        UpdateLatestButtonVisibility();
+    }
 
     private void UpdateLatestButtonVisibility()
     {
-        LatestButton.Visibility = _conversation.Count > 0 && BodyScroller.ScrollableHeight - BodyScroller.VerticalOffset > 80
-            ? Visibility.Visible : Visibility.Collapsed;
+        var desiredVisibility = _conversation.Count > 0 && BodyScroller.ScrollableHeight - BodyScroller.VerticalOffset > 80
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        if (LatestButton.Visibility != desiredVisibility)
+        {
+            LatestButton.Visibility = desiredVisibility;
+        }
     }
 
     private void RootGrid_SizeChanged(object sender, SizeChangedEventArgs e)

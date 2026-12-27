@@ -6,10 +6,12 @@ namespace QuickTranslate.Services;
 public sealed class TranslationHistoryService
 {
     private static readonly JsonSerializerOptions ReadOptions = new() { PropertyNameCaseInsensitive = true };
-    private static readonly JsonSerializerOptions WriteOptions = new() { WriteIndented = false };
+    // Previews, labels and glyphs are computed by the UI and can be expensive for long answers.
+    private static readonly JsonSerializerOptions WriteOptions = new() { IgnoreReadOnlyProperties = true };
     private readonly string _historyPath;
     private readonly object _gate = new();
     private List<TranslationHistoryEntry>? _entries;
+    private bool _dirty;
 
     public TranslationHistoryService(string? historyPath = null)
     {
@@ -176,11 +178,28 @@ public sealed class TranslationHistoryService
     {
         lock (_gate)
         {
-            _entries = [];
             AtomicFile.WriteAllText(_historyPath, "[]");
+            _entries = [];
+            _dirty = false;
         }
 
         Changed?.Invoke(this, EventArgs.Empty);
+    }
+
+    internal void ReleaseMemory()
+    {
+        lock (_gate)
+        {
+            // Keep the in-memory copy if the latest changes could not be persisted.
+            if (_dirty)
+            {
+                TrySave();
+            }
+            if (!_dirty)
+            {
+                _entries = null;
+            }
+        }
     }
 
     private void EnsureLoaded()
@@ -194,9 +213,8 @@ public sealed class TranslationHistoryService
         {
             if (File.Exists(_historyPath))
             {
-                _entries = JsonSerializer.Deserialize<List<TranslationHistoryEntry>>(
-                    File.ReadAllText(_historyPath),
-                    ReadOptions);
+                using var stream = File.OpenRead(_historyPath);
+                _entries = JsonSerializer.Deserialize<List<TranslationHistoryEntry>>(stream, ReadOptions);
             }
         }
         catch (JsonException)
@@ -228,6 +246,8 @@ public sealed class TranslationHistoryService
 
     private void Save()
     {
-        AtomicFile.WriteAllText(_historyPath, JsonSerializer.Serialize(_entries, WriteOptions));
+        _dirty = true;
+        AtomicFile.WriteJson(_historyPath, _entries, WriteOptions);
+        _dirty = false;
     }
 }

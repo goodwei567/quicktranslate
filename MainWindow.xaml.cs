@@ -23,7 +23,11 @@ public sealed partial class MainWindow : Window
     private readonly SelectionCaptureService _selectionCapture;
     private readonly ScreenshotCaptureService _screenshotCapture;
     private readonly MagpieTranslationService _translator;
-    private readonly MainPage _mainPage;
+    private readonly DispatcherQueueTimer _idleTimer;
+    private MainPage? _mainPage;
+    private string? _pendingSource;
+    private string? _pendingResult;
+    private (string Message, bool IsError)? _pendingStatus;
     private readonly TrayIconService _trayIcon;
     private readonly CancellationTokenSource _lifetimeCancellation = new();
     private TranslationWindow? _translationWindow;
@@ -31,7 +35,7 @@ public sealed partial class MainWindow : Window
     private bool _selectionCaptureInProgress;
     private bool _isClosed;
     private bool _exitRequested;
-    private bool _isHiddenToTray;
+    private volatile bool _isIdle;
     private bool _navigationPillReady;
     private SegmentButton? _selectedNavigationItem;
 
@@ -56,10 +60,10 @@ public sealed partial class MainWindow : Window
             HotkeyGesture.FromSettings(startupSettings),
             HotkeyGesture.FromAskSettings(startupSettings),
             HotkeyGesture.FromScreenshotSettings(startupSettings));
-        RootFrame.Navigate(typeof(MainPage));
-        _mainPage = (MainPage)RootFrame.Content;
-        SelectSegment(WorkbenchNavigationItem);
-        NavigateTo("workbench");
+        _idleTimer = _dispatcherQueue.CreateTimer();
+        _idleTimer.IsRepeating = false;
+        _idleTimer.Interval = TimeSpan.FromSeconds(40);
+        _idleTimer.Tick += OnIdle;
         ApplyWindowMetrics();
         _trayIcon = new TrayIconService(WindowNative.GetWindowHandle(this), _dispatcherQueue);
         _trayIcon.OpenRequested += OnTrayOpenRequested;
@@ -81,13 +85,21 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        _isIdle = false;
         if (openSettings)
         {
             SelectSegment(SettingsNavigationItem);
             NavigateTo("settings");
         }
+        else if (RootFrame.Content is null)
+        {
+            SelectSegment(WorkbenchNavigationItem);
+            NavigateTo("workbench");
+        }
+
+        _mainPage?.SetRenderingSuspended(false);
+        (RootFrame.Content as HistoryPage)?.ResumeList();
         AppWindow.Show();
-        _isHiddenToTray = false;
         if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } presenter)
         {
             presenter.Restore();
@@ -144,7 +156,7 @@ public sealed partial class MainWindow : Window
     private void OnTrayUnavailable(object? sender, EventArgs e)
     {
         ShowMainWindow();
-        _mainPage.SetStatus("托盘图标暂时不可用，已恢复主窗口，避免应用隐藏后无法找回。", isError: true);
+        SetWorkbenchStatus("托盘图标暂时不可用，已恢复主窗口，避免应用隐藏后无法找回。", isError: true);
     }
 
     private void OnClosing(AppWindow sender, AppWindowClosingEventArgs args)
@@ -161,37 +173,69 @@ public sealed partial class MainWindow : Window
 
         args.Cancel = true;
         sender.Hide();
-        _isHiddenToTray = true;
-        TrimWorkingSetWhenIdle();
+        _mainPage?.SetRenderingSuspended(true);
+        ScheduleIdleCleanup();
         _trayIcon.ShowBackgroundNotice();
     }
 
-    // WinUI keeps composed surfaces and managed caches after a window is hidden; hand the pages
-    // back to Windows once the app has been sitting in the tray for a while.
-    private void TrimWorkingSetWhenIdle()
+    internal void ScheduleIdleCleanup()
     {
-        _ = Task.Run(async () =>
+        if (!_isClosed)
         {
-            try
-            {
-                await Task.Delay(TimeSpan.FromSeconds(40), _lifetimeCancellation.Token);
-                if (_isClosed || !_isHiddenToTray)
-                {
-                    return;
-                }
+            _isIdle = false;
+            _idleTimer.Stop();
+            _idleTimer.Start();
+        }
+    }
 
-                GC.Collect(2, GCCollectionMode.Optimized, blocking: true, compacting: true);
-                GC.WaitForPendingFinalizers();
-                GC.Collect(2, GCCollectionMode.Optimized, blocking: true, compacting: true);
-                SetProcessWorkingSetSize(GetCurrentProcess(), new IntPtr(-1), new IntPtr(-1));
-                EmptyWorkingSet(GetCurrentProcess());
-            }
-            catch (OperationCanceledException)
-            {
-            }
-            catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
-            {
-            }
+    private void OnIdle(DispatcherQueueTimer sender, object args)
+    {
+        if (_isClosed)
+        {
+            return;
+        }
+        if (_selectionCaptureInProgress)
+        {
+            ScheduleIdleCleanup();
+            return;
+        }
+
+        // Short pauses reuse the popup. A long pause can release the whole native window.
+        if (_translationWindow is { IsClosed: false } popup && !popup.AppWindow.IsVisible)
+        {
+            popup.TranslationStateChanged -= OnTranslationStateChanged;
+            popup.FreeformAskRequested -= OnFreeformAskRequested;
+            _translationWindow = null;
+            popup.CloseForShutdown();
+        }
+        _quickAskWindow?.ReleaseHiddenContent();
+        if (AppWindow.IsVisible || _translationWindow is { IsClosed: false } ||
+            _quickAskWindow is { IsClosed: false } ask && ask.AppWindow.IsVisible)
+        {
+            return;
+        }
+
+        if (_mainPage?.IsTranslating == true || _quickAskWindow?.IsSending == true)
+        {
+            ScheduleIdleCleanup();
+            return;
+        }
+
+        (RootFrame.Content as HistoryPage)?.SuspendList();
+        _isIdle = true;
+        var history = App.Current.History;
+        var cache = App.Current.Cache;
+        _ = Task.Run(() =>
+        {
+            if (!_isIdle) return;
+            history.ReleaseMemory();
+            cache.ReleaseMemory();
+            FormulaRenderer.ReleaseMemory();
+            if (!_isIdle) return;
+
+            // Return free heap segments, then retain the existing tray trim for native WinUI pages.
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+            if (_isIdle) _ = EmptyWorkingSet(GetCurrentProcess());
         });
     }
 
@@ -285,10 +329,42 @@ public sealed partial class MainWindow : Window
             "history" => typeof(HistoryPage),
             _ => typeof(MainPage)
         };
-        if (RootFrame.CurrentSourcePageType != destination)
+        if (RootFrame.CurrentSourcePageType != destination && RootFrame.Navigate(destination))
         {
-            RootFrame.Navigate(destination);
+            // The tabs use cached pages and have no back navigation.
+            RootFrame.BackStack.Clear();
+            if (RootFrame.Content is MainPage page && _mainPage is null)
+            {
+                _mainPage = page;
+                if (_pendingSource is not null) page.SetSourceText(_pendingSource);
+                if (_pendingResult is not null) page.SetResultText(_pendingResult);
+                if (_pendingStatus is { } status) page.SetStatus(status.Message, status.IsError);
+                _pendingSource = _pendingResult = null;
+                _pendingStatus = null;
+            }
         }
+    }
+
+    // Tray-only sessions can use hotkeys without loading the workbench controls and model list.
+    private void SetWorkbenchSource(string source)
+    {
+        if (_mainPage is null)
+        {
+            _pendingSource = source;
+            _pendingResult = null;
+            return;
+        }
+        _mainPage.SetSourceText(source);
+    }
+
+    private void SetWorkbenchStatus(string message, bool isError = false)
+    {
+        if (_mainPage is null)
+        {
+            _pendingStatus = (message, isError);
+            return;
+        }
+        _mainPage.SetStatus(message, isError);
     }
 
     private void ApplyWindowMetrics()
@@ -370,9 +446,6 @@ public sealed partial class MainWindow : Window
     [DllImport("kernel32.dll")]
     private static extern IntPtr GetCurrentProcess();
 
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool SetProcessWorkingSetSize(IntPtr process, IntPtr minimumSize, IntPtr maximumSize);
-
     [DllImport("psapi.dll", SetLastError = true)]
     private static extern bool EmptyWorkingSet(IntPtr process);
 
@@ -383,9 +456,9 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        _isIdle = false;
         _selectionCaptureInProgress = true;
         var cancellationToken = _lifetimeCancellation.Token;
-        var page = _mainPage;
         TranslationWindow? popup = null;
         string? selectedText = null;
         CancellationToken sessionToken = default;
@@ -405,7 +478,7 @@ public sealed partial class MainWindow : Window
                 var error = $"未能复制选中文字，不会使用剪贴板旧内容。请确认文字可以用 Ctrl+C 复制，再按 {_globalHotkey.CurrentHotkey.DisplayText}。";
                 popup.ShowCaptureError(error);
                 popup.Activate();
-                page.SetStatus(error, isError: true);
+                SetWorkbenchStatus(error, isError: true);
                 return;
             }
 
@@ -413,17 +486,17 @@ public sealed partial class MainWindow : Window
             popup.SetSourceText(selectedText);
             // Selection capture and clipboard restoration have finished, so focus is now safe to move.
             popup.Activate();
-            page.SetSourceText(selectedText);
-            page.SetStatus("正在请求 Magpie…");
+            SetWorkbenchSource(selectedText);
+            SetWorkbenchStatus("正在请求 Magpie…");
         }
         catch (OperationCanceledException) when (!_isClosed)
         {
-            page.SetStatus("读取选区已取消。");
+            SetWorkbenchStatus("读取选区已取消。");
             return;
         }
         catch (ProtectedWindowCaptureException ex) when (!_isClosed)
         {
-            page.SetStatus(ex.Message, isError: true);
+            SetWorkbenchStatus(ex.Message, isError: true);
             if (popup is { IsClosed: false })
             {
                 popup.ShowCaptureError(ex.Message, showElevationAction: true);
@@ -444,7 +517,7 @@ public sealed partial class MainWindow : Window
                 }
 
                 var message = $"{ex.Message}\n{restart.Error}";
-                page.SetStatus(message, isError: true);
+                SetWorkbenchStatus(message, isError: true);
                 if (popup is { IsClosed: false })
                 {
                     popup.ShowCaptureError(message, showElevationAction: true);
@@ -455,7 +528,7 @@ public sealed partial class MainWindow : Window
         }
         catch (Exception ex) when (!_isClosed)
         {
-            page.SetStatus(ex.Message, isError: true);
+            SetWorkbenchStatus(ex.Message, isError: true);
             if (popup is { IsClosed: false })
             {
                 popup.ShowCaptureError(ex.Message);
@@ -487,9 +560,9 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        _isIdle = false;
         _selectionCaptureInProgress = true;
         var cancellationToken = _lifetimeCancellation.Token;
-        var page = _mainPage;
         var hidMainWindow = false;
         var hidPopup = false;
         TranslationWindow? popup = null;
@@ -522,7 +595,7 @@ public sealed partial class MainWindow : Window
 
             if (capture is null)
             {
-                page.SetStatus("截图已取消。");
+                SetWorkbenchStatus("截图已取消。");
                 return;
             }
 
@@ -532,17 +605,17 @@ public sealed partial class MainWindow : Window
             sessionToken = popup.SessionToken;
             popup.SetSourceScreenshot(capture.PngBytes, capture.Width, capture.Height);
             popup.Activate();
-            page.SetSourceText(popup.SourceText);
-            page.SetStatus("正在请求 Magpie 识别截图…");
+            SetWorkbenchSource(popup.SourceText);
+            SetWorkbenchStatus("正在请求 Magpie 识别截图…");
         }
         catch (OperationCanceledException) when (!_isClosed)
         {
-            page.SetStatus("截图已取消。");
+            SetWorkbenchStatus("截图已取消。");
             return;
         }
         catch (Exception ex) when (!_isClosed)
         {
-            page.SetStatus(ex.Message, isError: true);
+            SetWorkbenchStatus(ex.Message, isError: true);
             return;
         }
         catch (Exception) when (_isClosed)
@@ -611,6 +684,7 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        _isIdle = false;
         var window = _quickAskWindow is { IsClosed: false } existing
             ? existing
             : CreateQuickAskWindow();
@@ -641,24 +715,31 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        var page = _mainPage;
-        if (page.SourceText != popup.SourceText)
+        if ((_mainPage?.SourceText ?? _pendingSource?.Trim()) != popup.SourceText)
         {
             return;
         }
         if (popup.IsTranslating)
         {
-            page.SetResultText(string.Empty);
-            page.SetStatus("正在请求 Magpie…");
+            _mainPage?.SetResultText(string.Empty);
+            _pendingResult = null;
+            SetWorkbenchStatus("正在请求 Magpie…");
         }
         else if (popup.LastError is not null)
         {
-            page.SetStatus(popup.LastError, isError: true);
+            SetWorkbenchStatus(popup.LastError, isError: true);
         }
         else if (!string.IsNullOrEmpty(popup.ResultText))
         {
-            page.SetResultText(popup.ResultText);
-            page.SetStatus($"{popup.ActionName}完成。");
+            if (_mainPage is null)
+            {
+                _pendingResult = popup.ResultText;
+            }
+            else
+            {
+                _mainPage.SetResultText(popup.ResultText);
+            }
+            SetWorkbenchStatus($"{popup.ActionName}完成。");
         }
     }
 
@@ -688,6 +769,9 @@ public sealed partial class MainWindow : Window
             return;
         }
         _isClosed = true;
+        _isIdle = false;
+        _idleTimer.Stop();
+        _idleTimer.Tick -= OnIdle;
         AppWindow.Closing -= OnClosing;
         _trayIcon.Dispose();
         _lifetimeCancellation.Cancel();

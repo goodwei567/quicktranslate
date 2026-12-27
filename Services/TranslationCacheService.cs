@@ -10,10 +10,10 @@ public sealed class TranslationCacheService
     private const int MaximumEntries = 250;
     private static readonly TimeSpan MaximumAge = TimeSpan.FromDays(30);
     private static readonly JsonSerializerOptions ReadOptions = new() { PropertyNameCaseInsensitive = true };
-    private static readonly JsonSerializerOptions WriteOptions = new() { WriteIndented = false };
     private readonly string _cachePath;
     private readonly object _gate = new();
     private Dictionary<string, CacheEntry>? _entries;
+    private bool _dirty;
 
     public TranslationCacheService(string? cachePath = null)
     {
@@ -35,37 +35,46 @@ public sealed class TranslationCacheService
         }
     }
 
-    public bool TryGet(AppSettings settings, string sourceText, out string result)
+    public bool TryGet(AppSettings settings, string sourceText, out string result) =>
+        TryGet(BuildKey(settings, sourceText), out result);
+
+    internal bool TryGet(string? key, out string result)
     {
         result = string.Empty;
-        if (!settings.EnableTranslationCache || string.IsNullOrWhiteSpace(sourceText))
+        if (key is null)
         {
             return false;
         }
 
         lock (_gate)
         {
-            PruneExpired();
-            var key = BuildKey(settings, sourceText);
-            if (_entries is not null &&
-                _entries.TryGetValue(key, out var entry) &&
-                DateTimeOffset.UtcNow - entry.LastUsedAt <= MaximumAge &&
-                !string.IsNullOrWhiteSpace(entry.Result))
+            // A lookup needs only its own expiry check. Count and Store prune the whole cache.
+            EnsureLoaded();
+            if (!_entries!.TryGetValue(key, out var entry))
             {
-                entry.LastUsedAt = DateTimeOffset.UtcNow;
-                result = entry.Result;
-                return true;
+                return false;
             }
 
-            return false;
+            var now = DateTimeOffset.UtcNow;
+            if (entry is null || now - entry.LastUsedAt > MaximumAge || string.IsNullOrWhiteSpace(entry.Result))
+            {
+                _entries.Remove(key);
+                return false;
+            }
+
+            _dirty = true;
+            entry.LastUsedAt = now;
+            result = entry.Result;
+            return true;
         }
     }
 
-    public void Store(AppSettings settings, string sourceText, string result)
+    public void Store(AppSettings settings, string sourceText, string result) =>
+        Store(BuildKey(settings, sourceText), result);
+
+    internal void Store(string? key, string result)
     {
-        if (!settings.EnableTranslationCache ||
-            string.IsNullOrWhiteSpace(sourceText) ||
-            string.IsNullOrWhiteSpace(result))
+        if (key is null || string.IsNullOrWhiteSpace(result))
         {
             return;
         }
@@ -73,9 +82,8 @@ public sealed class TranslationCacheService
         lock (_gate)
         {
             PruneExpired();
-            _entries ??= new Dictionary<string, CacheEntry>(StringComparer.Ordinal);
             var now = DateTimeOffset.UtcNow;
-            _entries[BuildKey(settings, sourceText)] = new CacheEntry
+            _entries![key] = new CacheEntry
             {
                 Result = result,
                 CreatedAt = now,
@@ -100,8 +108,25 @@ public sealed class TranslationCacheService
     {
         lock (_gate)
         {
-            _entries = new Dictionary<string, CacheEntry>(StringComparer.Ordinal);
             AtomicFile.WriteAllText(_cachePath, "{}");
+            _entries = new Dictionary<string, CacheEntry>(StringComparer.Ordinal);
+            _dirty = false;
+        }
+    }
+
+    internal void ReleaseMemory()
+    {
+        lock (_gate)
+        {
+            // Keep the in-memory copy if the latest changes could not be persisted.
+            if (_dirty)
+            {
+                TrySave();
+            }
+            if (!_dirty)
+            {
+                _entries = null;
+            }
         }
     }
 
@@ -116,9 +141,8 @@ public sealed class TranslationCacheService
         {
             if (File.Exists(_cachePath))
             {
-                _entries = JsonSerializer.Deserialize<Dictionary<string, CacheEntry>>(
-                    File.ReadAllText(_cachePath),
-                    ReadOptions);
+                using var stream = File.OpenRead(_cachePath);
+                _entries = JsonSerializer.Deserialize<Dictionary<string, CacheEntry>>(stream, ReadOptions);
             }
         }
         catch (JsonException)
@@ -139,12 +163,12 @@ public sealed class TranslationCacheService
         EnsureLoaded();
         var cutoff = DateTimeOffset.UtcNow - MaximumAge;
         var entries = _entries!;
-        foreach (var key in entries
-                     .Where(pair => pair.Value.LastUsedAt < cutoff)
-                     .Select(pair => pair.Key)
-                     .ToArray())
+        foreach (var (key, entry) in entries)
         {
-            entries.Remove(key);
+            if (entry is null || entry.LastUsedAt < cutoff)
+            {
+                entries.Remove(key);
+            }
         }
     }
 
@@ -152,7 +176,9 @@ public sealed class TranslationCacheService
     {
         try
         {
-            AtomicFile.WriteAllText(_cachePath, JsonSerializer.Serialize(_entries, WriteOptions));
+            _dirty = true;
+            AtomicFile.WriteJson(_cachePath, _entries);
+            _dirty = false;
         }
         catch (IOException)
         {
@@ -162,8 +188,13 @@ public sealed class TranslationCacheService
         }
     }
 
-    private static string BuildKey(AppSettings settings, string sourceText)
+    internal static string? BuildKey(AppSettings settings, string sourceText)
     {
+        if (!settings.EnableTranslationCache || string.IsNullOrWhiteSpace(sourceText))
+        {
+            return null;
+        }
+
         var modelId = settings.ModelId.Trim();
         var reasoning = settings.ReasoningEffortByModel is { } efforts &&
             efforts.TryGetValue(modelId, out var effort)

@@ -63,7 +63,8 @@ public sealed class MagpieTranslationService
         }
     }
 
-    public async Task<string> TranslateAsync(string sourceText, AppSettings settings, CancellationToken cancellationToken)
+    private async Task<(string? Key, string? Text)> PrepareTranslationAsync(
+        string sourceText, AppSettings settings, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(sourceText))
         {
@@ -75,21 +76,47 @@ public sealed class MagpieTranslationService
             throw new InvalidOperationException("请先从 Magpie 模型列表中选择一个模型。");
         }
 
-        if (_cache.TryGet(settings, sourceText, out var cachedText))
+        // A cache hit may still load two files and rewrite history. Keep that work off the UI thread.
+        if (SynchronizationContext.Current is not null)
         {
-            _history.Add(settings, sourceText, cachedText);
+            await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        var cacheKey = TranslationCacheService.BuildKey(settings, sourceText);
+        if (!_cache.TryGet(cacheKey, out var cachedText))
+        {
+            return (cacheKey, null);
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        _history.Add(settings, sourceText, cachedText);
+        return (cacheKey, cachedText);
+    }
+
+    public async Task<string> TranslateAsync(string sourceText, AppSettings settings, CancellationToken cancellationToken)
+    {
+        var (cacheKey, cachedText) = await PrepareTranslationAsync(sourceText, settings, cancellationToken).ConfigureAwait(false);
+        if (cachedText is not null)
+        {
             return cachedText;
         }
 
-        await _requestGate.WaitAsync(cancellationToken);
+        await _requestGate.WaitAsync(cancellationToken).ConfigureAwait(false);
 
         try
         {
-            var modelId = settings.ModelId.Trim();
-            var request = BuildTranslationRequest(settings, sourceText, modelId, stream: false);
-            var payload = await SendChatRequestAsync(settings, request, cancellationToken);
-            var text = ExtractCompletionText(payload, "结果");
-            _cache.Store(settings, sourceText, text);
+            // Another window may have populated this key while we waited for Magpie.
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!_cache.TryGet(cacheKey, out var text))
+            {
+                var request = BuildTranslationRequest(settings, sourceText, settings.ModelId.Trim(), stream: false);
+                var payload = await SendChatRequestAsync(settings, request, cancellationToken).ConfigureAwait(false);
+                text = ExtractCompletionText(payload, "结果");
+                cancellationToken.ThrowIfCancellationRequested();
+                _cache.Store(cacheKey, text);
+            }
+
             _history.Add(settings, sourceText, text);
             return text;
         }
@@ -112,92 +139,40 @@ public sealed class MagpieTranslationService
         AppSettings settings,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrWhiteSpace(sourceText))
+        var (cacheKey, cachedText) = await PrepareTranslationAsync(sourceText, settings, cancellationToken).ConfigureAwait(false);
+        if (cachedText is not null)
         {
-            throw new InvalidOperationException("请输入要处理的文字。");
-        }
-
-        if (string.IsNullOrWhiteSpace(settings.ModelId))
-        {
-            throw new InvalidOperationException("请先从 Magpie 模型列表中选择一个模型。");
-        }
-
-        if (_cache.TryGet(settings, sourceText, out var cachedText))
-        {
-            _history.Add(settings, sourceText, cachedText);
             yield return cachedText;
             yield break;
         }
 
-        await _requestGate.WaitAsync(cancellationToken);
-        var builder = new StringBuilder();
+        await _requestGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (_cache.TryGet(cacheKey, out cachedText))
+            {
+                _history.Add(settings, sourceText, cachedText);
+                yield return cachedText;
+                yield break;
+            }
+
+            var builder = cacheKey is not null || settings.EnableTranslationHistory ? new StringBuilder() : null;
             var modelId = settings.ModelId.Trim();
             var request = BuildTranslationRequest(settings, sourceText, modelId, stream: true);
-            using var response = await OpenChatStreamAsync(settings, request, cancellationToken);
-            var mediaType = response.Content.Headers.ContentType?.MediaType;
-            if (mediaType?.Contains("json", StringComparison.OrdinalIgnoreCase) == true)
+            await foreach (var delta in ReadChatStreamAsync(settings, request, "结果", pngBytes: null, cancellationToken).ConfigureAwait(false))
             {
-                // Some OpenAI-compatible gateways ignore stream=true and return one JSON response.
-                var payload = await response.Content.ReadAsStringAsync(cancellationToken);
-                var text = ExtractCompletionText(payload, "结果");
-                builder.Append(text);
-                yield return text;
-            }
-            else
-            {
-                await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
-                using var reader = new StreamReader(stream);
-                while (true)
-                {
-                    var line = await reader.ReadLineAsync(cancellationToken);
-                    if (line is null)
-                    {
-                        break;
-                    }
-
-                    var trimmed = line.TrimStart();
-                    if (trimmed.StartsWith('{'))
-                    {
-                        var text = ExtractCompletionText(trimmed, "结果");
-                        builder.Append(text);
-                        yield return text;
-                        break;
-                    }
-
-                    if (!trimmed.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
-                    {
-                        continue;
-                    }
-
-                    var data = trimmed[5..].Trim();
-                    if (data.Length == 0)
-                    {
-                        continue;
-                    }
-                    if (data == "[DONE]")
-                    {
-                        break;
-                    }
-
-                    var delta = ExtractStreamDelta(data);
-                    if (!string.IsNullOrEmpty(delta))
-                    {
-                        builder.Append(delta);
-                        yield return delta;
-                    }
-                }
+                builder?.Append(delta);
+                yield return delta;
             }
 
-            var result = builder.ToString().Trim();
-            if (result.Length == 0)
+            cancellationToken.ThrowIfCancellationRequested();
+            if (builder is not null)
             {
-                throw new InvalidOperationException("Magpie 返回了空结果。");
+                var result = builder.ToString().Trim();
+                _cache.Store(cacheKey, result);
+                _history.Add(settings, sourceText, result);
             }
-
-            _cache.Store(settings, sourceText, result);
-            _history.Add(settings, sourceText, result);
         }
         finally
         {
@@ -221,14 +196,15 @@ public sealed class MagpieTranslationService
             throw new InvalidOperationException("请先从 Magpie 模型列表中选择一个模型。");
         }
 
-        await _requestGate.WaitAsync(cancellationToken);
+        await _requestGate.WaitAsync(cancellationToken).ConfigureAwait(false);
 
         try
         {
             var modelId = settings.ModelId.Trim();
-            var request = BuildImageTranslationRequest(settings, pngBytes, modelId, stream: false);
-            var payload = await SendChatRequestAsync(settings, request, cancellationToken, isImageRequest: true);
+            var request = BuildImageTranslationRequest(settings, modelId, stream: false);
+            var payload = await SendChatRequestAsync(settings, request, cancellationToken, pngBytes).ConfigureAwait(false);
             var text = ExtractCompletionText(payload, "结果");
+            cancellationToken.ThrowIfCancellationRequested();
             _history.Add(settings, sourceLabel, text);
             return text;
         }
@@ -262,73 +238,23 @@ public sealed class MagpieTranslationService
             throw new InvalidOperationException("请先从 Magpie 模型列表中选择一个模型。");
         }
 
-        await _requestGate.WaitAsync(cancellationToken);
-        var builder = new StringBuilder();
+        await _requestGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            var builder = settings.EnableTranslationHistory ? new StringBuilder() : null;
             var modelId = settings.ModelId.Trim();
-            var request = BuildImageTranslationRequest(settings, pngBytes, modelId, stream: true);
-            using var response = await OpenChatStreamAsync(settings, request, cancellationToken, isImageRequest: true);
-            var mediaType = response.Content.Headers.ContentType?.MediaType;
-            if (mediaType?.Contains("json", StringComparison.OrdinalIgnoreCase) == true)
+            var request = BuildImageTranslationRequest(settings, modelId, stream: true);
+            await foreach (var delta in ReadChatStreamAsync(settings, request, "结果", pngBytes, cancellationToken).ConfigureAwait(false))
             {
-                var payload = await response.Content.ReadAsStringAsync(cancellationToken);
-                var text = ExtractCompletionText(payload, "结果");
-                builder.Append(text);
-                yield return text;
-            }
-            else
-            {
-                await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
-                using var reader = new StreamReader(stream);
-                while (true)
-                {
-                    var line = await reader.ReadLineAsync(cancellationToken);
-                    if (line is null)
-                    {
-                        break;
-                    }
-
-                    var trimmed = line.TrimStart();
-                    if (trimmed.StartsWith('{'))
-                    {
-                        var text = ExtractCompletionText(trimmed, "结果");
-                        builder.Append(text);
-                        yield return text;
-                        break;
-                    }
-
-                    if (!trimmed.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
-                    {
-                        continue;
-                    }
-
-                    var data = trimmed[5..].Trim();
-                    if (data.Length == 0)
-                    {
-                        continue;
-                    }
-                    if (data == "[DONE]")
-                    {
-                        break;
-                    }
-
-                    var delta = ExtractStreamDelta(data);
-                    if (!string.IsNullOrEmpty(delta))
-                    {
-                        builder.Append(delta);
-                        yield return delta;
-                    }
-                }
+                builder?.Append(delta);
+                yield return delta;
             }
 
-            var result = builder.ToString().Trim();
-            if (result.Length == 0)
+            cancellationToken.ThrowIfCancellationRequested();
+            if (builder is not null)
             {
-                throw new InvalidOperationException("Magpie 返回了空结果。");
+                _history.Add(settings, sourceLabel, builder.ToString().Trim());
             }
-
-            _history.Add(settings, sourceLabel, result);
         }
         finally
         {
@@ -359,70 +285,15 @@ public sealed class MagpieTranslationService
             throw new InvalidOperationException("请先从 Magpie 模型列表中选择一个模型。");
         }
 
-        await _requestGate.WaitAsync(cancellationToken);
-        var builder = new StringBuilder();
+        await _requestGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             var modelId = settings.ModelId.Trim();
-            var request = BuildImageAskRequest(settings, pngBytes, translation, conversationHistory, question,
+            var request = BuildImageAskRequest(settings, translation, conversationHistory, question,
                 modelId, stream: true);
-            using var response = await OpenChatStreamAsync(settings, request, cancellationToken, isImageRequest: true);
-            var mediaType = response.Content.Headers.ContentType?.MediaType;
-            if (mediaType?.Contains("json", StringComparison.OrdinalIgnoreCase) == true)
+            await foreach (var delta in ReadChatStreamAsync(settings, request, "回答", pngBytes, cancellationToken).ConfigureAwait(false))
             {
-                var payload = await response.Content.ReadAsStringAsync(cancellationToken);
-                var text = ExtractCompletionText(payload, "回答");
-                builder.Append(text);
-                yield return text;
-            }
-            else
-            {
-                await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
-                using var reader = new StreamReader(stream);
-                while (true)
-                {
-                    var line = await reader.ReadLineAsync(cancellationToken);
-                    if (line is null)
-                    {
-                        break;
-                    }
-
-                    var trimmed = line.TrimStart();
-                    if (trimmed.StartsWith('{'))
-                    {
-                        var text = ExtractCompletionText(trimmed, "回答");
-                        builder.Append(text);
-                        yield return text;
-                        break;
-                    }
-
-                    if (!trimmed.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
-                    {
-                        continue;
-                    }
-
-                    var data = trimmed[5..].Trim();
-                    if (data.Length == 0)
-                    {
-                        continue;
-                    }
-                    if (data == "[DONE]")
-                    {
-                        break;
-                    }
-
-                    var delta = ExtractStreamDelta(data);
-                    if (!string.IsNullOrEmpty(delta))
-                    {
-                        builder.Append(delta);
-                        yield return delta;
-                    }
-                }
-            }
-
-            if (builder.ToString().Trim().Length == 0)
-            {
-                throw new InvalidOperationException("Magpie 返回了空回答。");
+                yield return delta;
             }
         }
         finally
@@ -459,9 +330,9 @@ public sealed class MagpieTranslationService
         try
         {
             var modelId = settings.ModelId.Trim();
-            var request = BuildImageAskRequest(settings, pngBytes, translation, conversationHistory, question,
+            var request = BuildImageAskRequest(settings, translation, conversationHistory, question,
                 modelId, stream: false);
-            var payload = await SendChatRequestAsync(settings, request, cancellationToken, isImageRequest: true);
+            var payload = await SendChatRequestAsync(settings, request, cancellationToken, pngBytes);
             return ExtractCompletionText(payload, "回答");
         }
         catch (JsonException)
@@ -496,70 +367,15 @@ public sealed class MagpieTranslationService
             throw new InvalidOperationException("请先从 Magpie 模型列表中选择一个模型。");
         }
 
-        await _requestGate.WaitAsync(cancellationToken);
-        var builder = new StringBuilder();
+        await _requestGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             var modelId = settings.ModelId.Trim();
             var request = BuildAskRequest(settings, original, translation, conversationHistory, question,
                 modelId, stream: true);
-            using var response = await OpenChatStreamAsync(settings, request, cancellationToken);
-            var mediaType = response.Content.Headers.ContentType?.MediaType;
-            if (mediaType?.Contains("json", StringComparison.OrdinalIgnoreCase) == true)
+            await foreach (var delta in ReadChatStreamAsync(settings, request, "回答", pngBytes: null, cancellationToken).ConfigureAwait(false))
             {
-                var payload = await response.Content.ReadAsStringAsync(cancellationToken);
-                var text = ExtractCompletionText(payload, "回答");
-                builder.Append(text);
-                yield return text;
-            }
-            else
-            {
-                await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
-                using var reader = new StreamReader(stream);
-                while (true)
-                {
-                    var line = await reader.ReadLineAsync(cancellationToken);
-                    if (line is null)
-                    {
-                        break;
-                    }
-
-                    var trimmed = line.TrimStart();
-                    if (trimmed.StartsWith('{'))
-                    {
-                        var text = ExtractCompletionText(trimmed, "回答");
-                        builder.Append(text);
-                        yield return text;
-                        break;
-                    }
-
-                    if (!trimmed.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
-                    {
-                        continue;
-                    }
-
-                    var data = trimmed[5..].Trim();
-                    if (data.Length == 0)
-                    {
-                        continue;
-                    }
-                    if (data == "[DONE]")
-                    {
-                        break;
-                    }
-
-                    var delta = ExtractStreamDelta(data);
-                    if (!string.IsNullOrEmpty(delta))
-                    {
-                        builder.Append(delta);
-                        yield return delta;
-                    }
-                }
-            }
-
-            if (builder.ToString().Trim().Length == 0)
-            {
-                throw new InvalidOperationException("Magpie 返回了空回答。");
+                yield return delta;
             }
         }
         finally
@@ -596,21 +412,7 @@ public sealed class MagpieTranslationService
 
             var payload = await SendChatRequestAsync(settings, request, cancellationToken);
 
-            using var document = JsonDocument.Parse(payload);
-            if (!document.RootElement.TryGetProperty("choices", out var choices) || choices.ValueKind != JsonValueKind.Array || choices.GetArrayLength() == 0 ||
-                !choices[0].TryGetProperty("message", out var message) ||
-                !message.TryGetProperty("content", out var content) || content.ValueKind != JsonValueKind.String)
-            {
-                throw new InvalidOperationException("Magpie 返回中没有可用的回答。");
-            }
-
-            var text = content.GetString();
-            if (string.IsNullOrWhiteSpace(text))
-            {
-                throw new InvalidOperationException("Magpie 返回了空回答。");
-            }
-
-            return text.Trim();
+            return ExtractCompletionText(payload, "回答");
         }
         catch (JsonException)
         {
@@ -641,69 +443,14 @@ public sealed class MagpieTranslationService
             throw new InvalidOperationException("请先从 Magpie 模型列表中选择一个模型。");
         }
 
-        await _requestGate.WaitAsync(cancellationToken);
-        var builder = new StringBuilder();
+        await _requestGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             var modelId = settings.ModelId.Trim();
             var request = BuildFreeChatRequest(settings, messages, modelId, stream: true);
-            using var response = await OpenChatStreamAsync(settings, request, cancellationToken);
-            var mediaType = response.Content.Headers.ContentType?.MediaType;
-            if (mediaType?.Contains("json", StringComparison.OrdinalIgnoreCase) == true)
+            await foreach (var delta in ReadChatStreamAsync(settings, request, "回答", pngBytes: null, cancellationToken).ConfigureAwait(false))
             {
-                var payload = await response.Content.ReadAsStringAsync(cancellationToken);
-                var text = ExtractCompletionText(payload, "回答");
-                builder.Append(text);
-                yield return text;
-            }
-            else
-            {
-                await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
-                using var reader = new StreamReader(stream);
-                while (true)
-                {
-                    var line = await reader.ReadLineAsync(cancellationToken);
-                    if (line is null)
-                    {
-                        break;
-                    }
-
-                    var trimmed = line.TrimStart();
-                    if (trimmed.StartsWith('{'))
-                    {
-                        var text = ExtractCompletionText(trimmed, "回答");
-                        builder.Append(text);
-                        yield return text;
-                        break;
-                    }
-
-                    if (!trimmed.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
-                    {
-                        continue;
-                    }
-
-                    var data = trimmed[5..].Trim();
-                    if (data.Length == 0)
-                    {
-                        continue;
-                    }
-                    if (data == "[DONE]")
-                    {
-                        break;
-                    }
-
-                    var delta = ExtractStreamDelta(data);
-                    if (!string.IsNullOrEmpty(delta))
-                    {
-                        builder.Append(delta);
-                        yield return delta;
-                    }
-                }
-            }
-
-            if (builder.ToString().Trim().Length == 0)
-            {
-                throw new InvalidOperationException("Magpie 返回了空回答。");
+                yield return delta;
             }
         }
         finally
@@ -764,11 +511,9 @@ public sealed class MagpieTranslationService
 
     private static Dictionary<string, object?> BuildImageTranslationRequest(
         AppSettings settings,
-        byte[] pngBytes,
         string modelId,
         bool stream)
     {
-        var dataUrl = $"data:image/png;base64,{Convert.ToBase64String(pngBytes)}";
         var request = new Dictionary<string, object?>
         {
             ["model"] = modelId,
@@ -794,7 +539,7 @@ public sealed class MagpieTranslationService
                         new
                         {
                             type = "image_url",
-                            image_url = new { url = dataUrl }
+                            image_url = new { url = PngJsonContent.DataUrlPrefix }
                         }
                     }
                 }
@@ -812,14 +557,12 @@ public sealed class MagpieTranslationService
 
     private static Dictionary<string, object?> BuildImageAskRequest(
         AppSettings settings,
-        byte[] pngBytes,
         string translation,
         string conversationHistory,
         string question,
         string modelId,
         bool stream)
     {
-        var dataUrl = $"data:image/png;base64,{Convert.ToBase64String(pngBytes)}";
         var request = new Dictionary<string, object?>
         {
             ["model"] = modelId,
@@ -847,7 +590,7 @@ public sealed class MagpieTranslationService
                         new
                         {
                             type = "image_url",
-                            image_url = new { url = dataUrl }
+                            image_url = new { url = PngJsonContent.DataUrlPrefix }
                         }
                     }
                 }
@@ -982,14 +725,18 @@ public sealed class MagpieTranslationService
             MathFormattingInstructions;
     }
 
+    private static HttpContent CreateContent(Dictionary<string, object?> request, byte[]? pngBytes) =>
+        pngBytes is null ? JsonContent.Create(request) : new PngJsonContent(request, pngBytes);
+
     private async Task<string> SendChatRequestAsync(
         AppSettings settings,
         Dictionary<string, object?> request,
         CancellationToken cancellationToken,
-        bool isImageRequest = false)
+        byte[]? pngBytes = null)
     {
         var endpoint = BuildEndpoint(settings.MagpieBaseUrl, "chat/completions");
-        using var response = await _httpClient.PostAsJsonAsync(endpoint, request, cancellationToken);
+        using var content = CreateContent(request, pngBytes);
+        using var response = await _httpClient.PostAsync(endpoint, content, cancellationToken);
         var payload = await response.Content.ReadAsStringAsync(cancellationToken);
         if (response.IsSuccessStatusCode)
         {
@@ -1002,51 +749,121 @@ public sealed class MagpieTranslationService
         if (response.StatusCode == System.Net.HttpStatusCode.BadRequest &&
             request.Remove("reasoning_effort"))
         {
-            using var fallbackResponse = await _httpClient.PostAsJsonAsync(endpoint, request, cancellationToken);
+            using var fallback = CreateContent(request, pngBytes);
+            using var fallbackResponse = await _httpClient.PostAsync(endpoint, fallback, cancellationToken);
             var fallbackPayload = await fallbackResponse.Content.ReadAsStringAsync(cancellationToken);
             if (fallbackResponse.IsSuccessStatusCode)
             {
                 return fallbackPayload;
             }
 
-            throw BuildRequestFailure(fallbackResponse.StatusCode, fallbackPayload, isImageRequest);
+            throw BuildRequestFailure(fallbackResponse.StatusCode, fallbackPayload, pngBytes is not null);
         }
 
-        throw BuildRequestFailure(response.StatusCode, payload, isImageRequest);
+        throw BuildRequestFailure(response.StatusCode, payload, pngBytes is not null);
+    }
+
+    private async IAsyncEnumerable<string> ReadChatStreamAsync(
+        AppSettings settings,
+        Dictionary<string, object?> request,
+        string noun,
+        byte[]? pngBytes,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        using var response = await OpenChatStreamAsync(settings, request, cancellationToken, pngBytes).ConfigureAwait(false);
+        var mediaType = response.Content.Headers.ContentType?.MediaType;
+        if (mediaType?.Contains("json", StringComparison.OrdinalIgnoreCase) == true)
+        {
+            // Some OpenAI-compatible gateways ignore stream=true and return one JSON response.
+            var payload = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            yield return ExtractCompletionText(payload, noun);
+            yield break;
+        }
+
+        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+        using var reader = new StreamReader(stream);
+        var hasText = false;
+        var completed = false;
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var line = await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false);
+            if (line is null)
+            {
+                break;
+            }
+
+            var trimmed = line.AsMemory().TrimStart();
+            if (trimmed.Span.StartsWith("{"))
+            {
+                yield return ExtractCompletionText(line, noun);
+                yield break;
+            }
+
+            if (!trimmed.Span.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var data = trimmed[5..].Trim();
+            if (data.Length == 0)
+            {
+                continue;
+            }
+            if (data.Span.SequenceEqual("[DONE]"))
+            {
+                completed = true;
+                break;
+            }
+
+            var delta = ExtractStreamDelta(data, out var finished);
+            completed |= finished;
+            if (!string.IsNullOrEmpty(delta))
+            {
+                hasText |= !string.IsNullOrWhiteSpace(delta);
+                yield return delta;
+            }
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!hasText)
+        {
+            throw new InvalidOperationException($"Magpie 返回了空{noun}。");
+        }
+        // A clean HTTP EOF can still be a truncated SSE response. Never persist a partial translation.
+        if (!completed)
+        {
+            throw new InvalidOperationException($"Magpie 连接提前结束，{noun}不完整，请重试。");
+        }
     }
 
     private async Task<HttpResponseMessage> OpenChatStreamAsync(
         AppSettings settings,
         Dictionary<string, object?> request,
         CancellationToken cancellationToken,
-        bool isImageRequest = false)
+        byte[]? pngBytes = null)
     {
         var endpoint = BuildEndpoint(settings.MagpieBaseUrl, "chat/completions");
-        var response = await SendStreamRequestAsync(endpoint, request, cancellationToken);
-        if (response.IsSuccessStatusCode)
+        while (true)
         {
-            return response;
-        }
-
-        var statusCode = response.StatusCode;
-        var payload = await response.Content.ReadAsStringAsync(cancellationToken);
-        response.Dispose();
-        if (statusCode == System.Net.HttpStatusCode.BadRequest &&
-            request.Remove("reasoning_effort"))
-        {
-            var fallbackResponse = await SendStreamRequestAsync(endpoint, request, cancellationToken);
-            if (fallbackResponse.IsSuccessStatusCode)
+            var response = await SendStreamRequestAsync(endpoint, request, pngBytes, cancellationToken).ConfigureAwait(false);
+            if (response.IsSuccessStatusCode)
             {
-                return fallbackResponse;
+                return response;
             }
 
-            var fallbackStatus = fallbackResponse.StatusCode;
-            var fallbackPayload = await fallbackResponse.Content.ReadAsStringAsync(cancellationToken);
-            fallbackResponse.Dispose();
-            throw BuildRequestFailure(fallbackStatus, fallbackPayload, isImageRequest);
-        }
+            using (response)
+            {
+                // Removing this option allows at most one retry, even on a second HTTP 400.
+                if (response.StatusCode == System.Net.HttpStatusCode.BadRequest && request.Remove("reasoning_effort"))
+                {
+                    continue;
+                }
 
-        throw BuildRequestFailure(statusCode, payload, isImageRequest);
+                var payload = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+                throw BuildRequestFailure(response.StatusCode, payload, pngBytes is not null);
+            }
+        }
     }
 
     private static InvalidOperationException BuildRequestFailure(
@@ -1071,16 +888,17 @@ public sealed class MagpieTranslationService
     private async Task<HttpResponseMessage> SendStreamRequestAsync(
         string endpoint,
         Dictionary<string, object?> request,
+        byte[]? pngBytes,
         CancellationToken cancellationToken)
     {
         using var message = new HttpRequestMessage(HttpMethod.Post, endpoint)
         {
-            Content = JsonContent.Create(request)
+            Content = CreateContent(request, pngBytes)
         };
         message.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
         try
         {
-            return await _httpClient.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            return await _httpClient.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
         }
         catch (HttpRequestException ex)
         {
@@ -1093,14 +911,16 @@ public sealed class MagpieTranslationService
         try
         {
             using var document = JsonDocument.Parse(payload);
+            CheckForError(document.RootElement);
             if (!document.RootElement.TryGetProperty("choices", out var choices) ||
                 choices.ValueKind != JsonValueKind.Array ||
-                choices.GetArrayLength() == 0)
+                choices.GetArrayLength() == 0 || choices[0].ValueKind != JsonValueKind.Object)
             {
                 throw new InvalidOperationException($"Magpie 返回中没有可用的{noun}。");
             }
 
-            if (choices[0].TryGetProperty("message", out var message) &&
+            CheckFinishReason(choices[0]);
+            if (choices[0].TryGetProperty("message", out var message) && message.ValueKind == JsonValueKind.Object &&
                 message.TryGetProperty("content", out var content) &&
                 content.ValueKind == JsonValueKind.String)
             {
@@ -1119,19 +939,28 @@ public sealed class MagpieTranslationService
         }
     }
 
-    private static string? ExtractStreamDelta(string payload)
+    private static string? ExtractStreamDelta(ReadOnlyMemory<char> payload, out bool finished)
     {
+        finished = false;
         try
         {
             using var document = JsonDocument.Parse(payload);
+            CheckForError(document.RootElement);
             if (!document.RootElement.TryGetProperty("choices", out var choices) ||
-                choices.ValueKind != JsonValueKind.Array ||
-                choices.GetArrayLength() == 0)
+                (choices.ValueKind == JsonValueKind.Array && choices.GetArrayLength() == 0))
             {
+                // Usage and other metadata events may not carry a choice.
                 return null;
             }
 
+            if (choices.ValueKind != JsonValueKind.Array || choices[0].ValueKind != JsonValueKind.Object)
+            {
+                throw new JsonException();
+            }
+
+            finished = CheckFinishReason(choices[0]);
             if (choices[0].TryGetProperty("delta", out var delta) &&
+                delta.ValueKind == JsonValueKind.Object &&
                 delta.TryGetProperty("content", out var content) &&
                 content.ValueKind == JsonValueKind.String)
             {
@@ -1140,9 +969,31 @@ public sealed class MagpieTranslationService
 
             return null;
         }
-        catch (JsonException)
+        catch (JsonException ex)
         {
-            return null;
+            throw new InvalidOperationException("Magpie 流式数据格式无法识别，请重试。", ex);
+        }
+    }
+
+    private static bool CheckFinishReason(JsonElement choice) => GetString(choice, "finish_reason") switch
+    {
+        null or "" => false,
+        "length" => throw new InvalidOperationException("模型输出达到长度上限，请缩短输入或分段处理。"),
+        "content_filter" => throw new InvalidOperationException("模型因内容过滤而停止输出。"),
+        "error" => throw new InvalidOperationException("模型输出中断，请重试。"),
+        _ => true
+    };
+
+    private static void CheckForError(JsonElement root)
+    {
+        if (root.ValueKind != JsonValueKind.Object)
+        {
+            throw new JsonException();
+        }
+
+        if (root.TryGetProperty("error", out var error) && error.ValueKind != JsonValueKind.Null)
+        {
+            throw new InvalidOperationException($"Magpie 请求失败：{GetErrorMessage(error) ?? "未知错误"}");
         }
     }
 
@@ -1187,22 +1038,22 @@ public sealed class MagpieTranslationService
             ? property.GetString()
             : null;
 
+    private static string? GetErrorMessage(JsonElement error) => error.ValueKind switch
+    {
+        JsonValueKind.Object => GetString(error, "message"),
+        JsonValueKind.String => error.GetString(),
+        _ => null
+    };
+
     private static string ExtractError(string payload)
     {
         try
         {
             using var document = JsonDocument.Parse(payload);
-            if (document.RootElement.TryGetProperty("error", out var error))
+            if (document.RootElement.ValueKind == JsonValueKind.Object &&
+                document.RootElement.TryGetProperty("error", out var error))
             {
-                if (error.ValueKind == JsonValueKind.Object && error.TryGetProperty("message", out var message))
-                {
-                    return message.GetString() ?? "未知错误";
-                }
-
-                if (error.ValueKind == JsonValueKind.String)
-                {
-                    return error.GetString() ?? "未知错误";
-                }
+                return GetErrorMessage(error) ?? "未知错误";
             }
         }
         catch (JsonException)

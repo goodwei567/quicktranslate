@@ -23,16 +23,26 @@ public sealed partial class HistoryPage : Page
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
+        ResumeList();
+    }
+
+    private void OnUnloaded(object sender, RoutedEventArgs e) => SuspendList();
+
+    internal void ResumeList()
+    {
+        if (_initialized) return;
+
         _initialized = true;
-        App.Current.History.Changed -= History_Changed;
         App.Current.History.Changed += History_Changed;
         RefreshList();
     }
 
-    private void OnUnloaded(object sender, RoutedEventArgs e)
+    internal void SuspendList()
     {
         _initialized = false;
         App.Current.History.Changed -= History_Changed;
+        HistoryList.ItemsSource = null;
+        _allEntries = [];
     }
 
     private void History_Changed(object? sender, EventArgs e) =>
@@ -40,7 +50,14 @@ public sealed partial class HistoryPage : Page
 
     private void RefreshList()
     {
+        if (!_initialized) return;
+
         _allEntries = App.Current.History.GetEntries();
+        ApplyFilters();
+    }
+
+    private void ApplyFilters()
+    {
         var query = SearchBox.Text.Trim();
         var favoritesOnly = FavoritesOnlyToggle.IsSelected;
         var filtered = _allEntries
@@ -68,7 +85,7 @@ public sealed partial class HistoryPage : Page
     {
         if (_initialized)
         {
-            RefreshList();
+            ApplyFilters();
         }
     }
 
@@ -77,7 +94,7 @@ public sealed partial class HistoryPage : Page
         FavoritesOnlyToggle.IsSelected = !FavoritesOnlyToggle.IsSelected;
         if (_initialized)
         {
-            RefreshList();
+            ApplyFilters();
         }
     }
 

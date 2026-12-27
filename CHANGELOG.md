@@ -2,6 +2,20 @@
 
 All notable changes to QuickTranslate are documented here.
 
+## [Unreleased]
+
+## [1.3.2] - 2026-12-27
+
+### Changed
+
+- Defer loading the workbench on tray startup. After 40 seconds in the tray, release hidden translation windows, rendered results and saved history and cache data from memory. Keep quick question drafts and conversations.
+- Send screenshots in small Base64 chunks and limit preview decoding to 1024 pixels on the longest edge. Model input quality stays unchanged.
+- Reuse history snapshots when searching and reduce temporary text allocations during long streaming responses.
+- Reuse translations completed while another request was queued, and keep cache hits responsive during other requests.
+- Save history and cache data directly as UTF-8 JSON. History previews and labels are generated only when needed.
+- Report incomplete or failed model responses and keep partial results out of the cache, history and follow-up prompts.
+- When retrying a question, include only earlier successful turns in the conversation.
+
 ## [1.3.0] - 2026-12-12
 
 ### Added

@@ -201,11 +201,19 @@ public sealed partial class MainPage : Page
         }
     }
 
+    internal bool IsTranslating => _manualTranslationCancellation is not null;
+
+    internal void SetRenderingSuspended(bool suspended) => ResultTextBox.SetRenderingSuspended(suspended);
+
     public void SetSourceText(string text) => SourceTextBox.Text = text;
 
     public string SourceText => SourceTextBox.Text.Trim();
 
-    public void SetResultText(string text) => ResultTextBox.SourceText = text;
+    public void SetResultText(string text)
+    {
+        ResultTextBox.IsStreaming = false;
+        ResultTextBox.SourceText = text;
+    }
 
     public void SetStatus(string message, bool isError = false)
     {
@@ -308,6 +316,7 @@ public sealed partial class MainPage : Page
         TranslateButton.IsEnabled = false;
         CancelManualTranslationButton.IsEnabled = true;
         CancelManualTranslationButton.Visibility = Visibility.Visible;
+        ResultTextBox.IsStreaming = false;
         ResultTextBox.SourceText = string.Empty;
         SetStatus("正在请求 Magpie…");
         using var requestCancellation = new CancellationTokenSource();
@@ -321,40 +330,32 @@ public sealed partial class MainPage : Page
         var action = TaskPrompts.GetActionName(taskPrompt);
         try
         {
-            var builder = new StringBuilder();
-            var lastPreviewAt = 0L;
+            string translation;
             if (settings.EnableStreaming)
             {
-                var containsMath = false;
-                await foreach (var chunk in App.Current.Translator
-                                   .StreamTranslateAsync(sourceText, settings, requestCancellation.Token)
-                                   .WithCancellation(requestCancellation.Token))
+                ResultTextBox.IsStreaming = true;
+                using var buffer = new StreamingTextBuffer(DispatcherQueue, text =>
                 {
-                    if (!containsMath && chunk.IndexOfAny(['$', '\\']) >= 0)
+                    if (_isLoaded && ReferenceEquals(_manualTranslationCancellation, requestCancellation))
                     {
-                        containsMath = true;
+                        ResultTextBox.SourceText = text;
                     }
-                    builder.Append(chunk);
-                    var now = Environment.TickCount64;
-                    var interval = containsMath ? 180 : 80;
-                    if (now - lastPreviewAt >= interval)
-                    {
-                        ResultTextBox.SourceText = builder.ToString();
-                        lastPreviewAt = now;
-                    }
-                }
+                });
+                translation = (await buffer.ConsumeAsync(
+                    App.Current.Translator.StreamTranslateAsync(sourceText, settings, requestCancellation.Token),
+                    requestCancellation.Token)).Trim();
             }
             else
             {
-                builder.Append(await App.Current.Translator.TranslateAsync(sourceText, settings, requestCancellation.Token));
+                translation = (await App.Current.Translator.TranslateAsync(sourceText, settings, requestCancellation.Token)).Trim();
             }
 
             requestCancellation.Token.ThrowIfCancellationRequested();
-            var translation = builder.ToString().Trim();
             if (translation.Length == 0)
             {
                 throw new InvalidOperationException("Magpie 返回了空结果。");
             }
+            ResultTextBox.IsStreaming = false;
             ResultTextBox.SourceText = translation;
             SetStatus($"{action}完成。");
         }
@@ -371,6 +372,7 @@ public sealed partial class MainPage : Page
         }
         finally
         {
+            ResultTextBox.IsStreaming = false;
             if (ReferenceEquals(_manualTranslationCancellation, requestCancellation))
             {
                 _manualTranslationCancellation = null;

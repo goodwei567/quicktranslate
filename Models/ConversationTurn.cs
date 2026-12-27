@@ -18,6 +18,12 @@ public sealed class ConversationTurn : INotifyPropertyChanged
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
+    // Failed streams can retain a partial answer on screen. Only send successful earlier turns.
+    internal static IEnumerable<ConversationTurn> CompletedBefore(
+        IEnumerable<ConversationTurn> conversation, ConversationTurn current) =>
+        conversation.TakeWhile(turn => turn != current)
+            .Where(turn => !turn.IsPending && turn.Error.Length == 0 && !string.IsNullOrWhiteSpace(turn.Answer));
+
     public void Start()
     {
         Answer = string.Empty;
@@ -36,9 +42,13 @@ public sealed class ConversationTurn : INotifyPropertyChanged
 
     public void UpdateAnswer(string answer)
     {
+        var wasEmpty = string.IsNullOrEmpty(Answer);
         Answer = answer;
         OnPropertyChanged(nameof(Answer));
-        OnPropertyChanged(nameof(LoadingVisibility));
+        if (wasEmpty != string.IsNullOrEmpty(answer))
+        {
+            OnPropertyChanged(nameof(LoadingVisibility));
+        }
     }
 
     public void Fail(string error)
@@ -50,9 +60,10 @@ public sealed class ConversationTurn : INotifyPropertyChanged
 
     private void NotifyStateChanged()
     {
+        // Notify IsPending before Answer so streaming viewers switch to final render directly.
+        OnPropertyChanged(nameof(IsPending));
         OnPropertyChanged(nameof(Answer));
         OnPropertyChanged(nameof(Error));
-        OnPropertyChanged(nameof(IsPending));
         OnPropertyChanged(nameof(LoadingVisibility));
         OnPropertyChanged(nameof(ErrorVisibility));
     }

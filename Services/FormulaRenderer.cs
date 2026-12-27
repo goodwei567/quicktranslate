@@ -17,6 +17,16 @@ internal static class FormulaRenderer
     private static int _cacheBytes;
     private sealed record CacheKey(MathFormula Formula, float FontSize, uint Color);
 
+    internal static void ReleaseMemory()
+    {
+        lock (Gate)
+        {
+            Cache.Clear();
+            Order.Clear();
+            _cacheBytes = 0;
+        }
+    }
+
     public static Task<FormulaImage?> RenderAsync(MathFormula formula, double fontSize, uint color) =>
         Task.Run(() => Render(formula, (float)Math.Clamp(fontSize, 10, 32), color));
 

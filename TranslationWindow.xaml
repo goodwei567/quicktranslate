@@ -72,7 +72,7 @@
                           HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled"
                           IsHorizontalRailEnabled="False" IsVerticalScrollChainingEnabled="False"
                           ViewChanged="BodyScroller_ViewChanged" AutomationProperties.Name="原文、结果和提问记录">
-                <StackPanel>
+                <StackPanel x:Name="BodyContentPanel" SizeChanged="BodyContentPanel_SizeChanged">
                     <Grid MinHeight="32" ColumnSpacing="8">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" />
@@ -158,7 +158,8 @@
                                                       Foreground="{ThemeResource PopupAccentBrush}" />
                                         <TextBlock Text="正在思考…" FontSize="13" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                     </StackPanel>
-                                    <localControls:MathMarkdownTextBlock SourceText="{x:Bind Answer, Mode=OneWay}" FontSize="14"
+                                    <localControls:MathMarkdownTextBlock SourceText="{x:Bind Answer, Mode=OneWay}"
+                                                                IsStreaming="{x:Bind IsPending, Mode=OneWay}" FontSize="14"
                                                                 IsTextSelectionEnabled="True"
                                                                 UsePipeTables="True" UseTaskLists="True"
                                                                 UseAutoLinks="True" DisableHtml="True" />
@@ -212,7 +213,10 @@
                                  GotFocus="QuestionTextBox_GotFocus"
                                  LostFocus="QuestionTextBox_LostFocus"
                                  TextChanged="QuestionTextBox_TextChanged"
+                                 PreviewKeyDown="QuestionTextBox_PreviewKeyDown"
+                                 PreviewKeyUp="QuestionTextBox_PreviewKeyUp"
                                  TextCompositionStarted="QuestionTextBox_TextCompositionStarted"
+                                 TextCompositionChanged="QuestionTextBox_TextCompositionChanged"
                                  TextCompositionEnded="QuestionTextBox_TextCompositionEnded"
                                  AutomationProperties.Name="向划词助手提问">
                             <TextBox.Resources>

@@ -8,7 +8,7 @@ QuickTranslate 是一个面向 Windows 10/11 的划词翻译与文字处理工�
 
 ## 功能
 
-- 默认按 `Ctrl+Shift+T` 读取当前选中的文字，按 `Ctrl+Shift+Z` 打开不读取选区的自由提问窗口；两个快捷键都可以分别自定义。
+- 按 `Ctrl+Shift+T` 读取选区，按 `Ctrl+Shift+Z` 自由提问，按 `Ctrl+Shift+S` 框选截图。三个快捷键均可自定义。
 - 通过 `Ctrl+C` 获取选区，并尽量恢复剪贴板中的原内容。
 - 结果窗口立即显示、始终置顶，默认位于当前屏幕右上角。
 - 支持继续追问选区和翻译结果，而不只显示一次性译文。
@@ -30,7 +30,10 @@ QuickTranslate 是一个面向 Windows 10/11 的划词翻译与文字处理工�
 - x64 处理器。
 - 可运行的本机 Magpie 服务，默认 API 地址为 `http://127.0.0.1:3425/v1`，且实现 OpenAI 兼容的 `GET /models` 与 `POST /chat/completions` 接口。
 
-发布包是自包含的免安装版本，不要求另外安装 .NET 运行时或 Windows App SDK Runtime。
+[GitHub Releases](https://github.com/goodwei567/quicktranslate/releases/latest) 提供两种免安装包。
+
+- **精简版**的文件名以 `-win-x64-lite.zip` 结尾，适合已安装 .NET 8 和 Windows App Runtime 2.6 或兼容版本的电脑。
+- **完整版**的文件名以 `-win-x64.zip` 结尾，自带运行库。如果不确定电脑上有哪些运行库，建议使用完整版。
 
 ### 从源码构建
 
@@ -43,11 +46,11 @@ QuickTranslate 是一个面向 Windows 10/11 的划词翻译与文字处理工�
 ## 快速开始
 
 1. 启动并配置 Magpie，确认本机 OpenAI 兼容接口可以访问。
-2. 下载并解压 `QuickTranslate-v1.2.0-win-x64.zip`。
+2. 从 [Releases](https://github.com/goodwei567/quicktranslate/releases/latest) 下载所需的 ZIP 并完整解压。升级时请先从托盘退出旧版。
 3. 运行 `QuickTranslate.exe`。
 4. 在工作台确认 Magpie 地址和模型，然后保存设置。
 5. 在浏览器或 Word 中选中文字，按 `Ctrl+Shift+T`。
-6. 不选中任何内容时，按 `Ctrl+Shift+Z` 可以直接向模型提问。
+6. 按 `Ctrl+Shift+Z` 直接向模型提问，或选择支持图片输入的模型后按 `Ctrl+Shift+S` 进行截图翻译。
 
 首次运行如出现 Windows SmartScreen 提示，是因为发布包未做代码签名。请只从本仓库的 Releases 页面下载，并在核对来源后选择运行。
 
@@ -80,15 +83,21 @@ dotnet build .\QuickTranslate.csproj -c Release -p:Platform=x64 -p:RuntimeIdenti
 生成免安装发布包：
 
 ```powershell
-.\scripts\publish-win-x64.ps1
+.\scripts\publish-win-x64.ps1 -Mode Both
 ```
 
-脚本会将程序和运行依赖写入 `artifacts\publish\win-x64`，并在 `artifacts` 下生成 ZIP。
+脚本在 `artifacts` 下生成两个 ZIP。使用 `-Mode Lite` 或 `-Mode Portable` 可以单独生成精简版或完整版。
+
+运行离线回归测试时无需启动 Magpie。
+
+```powershell
+dotnet run --project .\tests\Translation.Regression -c Release
+```
 
 ## 隐私与限制
 
 - QuickTranslate 不直接保存 AI API Key；请求由 Magpie 及其上游模型服务处理。
-- 选中文字会发送到你配置的 Magpie 地址。Magpie 上游如何处理数据，取决于你的 Magpie 配置与模型供应商条款。
+- 选中文字、主动框选的截图和问题会发送到你配置的 Magpie 地址。Magpie 上游如何处理数据，取决于你的 Magpie 配置与模型供应商条款。
 - 选区读取依赖 `Ctrl+C`。如果目标应用禁止复制、选区位于受保护区域，或文字只存在于图片中，应用无法提取文字。
 - 当前版本不含 OCR、普通离线翻译或云同步。
 - 公式渲染支持常见的分数、根号、上下标、求和、积分与矩阵；不支持的 LaTeX 命令保留为可读原文。代码块和行内代码中的公式源码不渲染。

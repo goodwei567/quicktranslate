@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <!-- Exercise the production services without loading WinUI or contacting Magpie. -->
+  <ItemGroup>
+    <Compile Include="../../Models/*.cs" Exclude="../../Models/ConversationTurn.cs" />
+    <Compile Include="../../Services/AtomicFile.cs" />
+    <Compile Include="../../Services/ElevationService.cs" />
+    <Compile Include="../../Services/MagpieTranslationService.cs" />
+    <Compile Include="../../Services/PngJsonContent.cs" />
+    <Compile Include="../../Services/TranslationCacheService.cs" />
+    <Compile Include="../../Services/TranslationHistoryService.cs" />
+  </ItemGroup>
+</Project>
