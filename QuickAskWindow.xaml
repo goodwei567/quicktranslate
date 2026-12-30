@@ -94,7 +94,7 @@
                         <FontIcon Glyph="&#xE8BD;" FontSize="26" HorizontalAlignment="Center"
                                   Foreground="{ThemeResource PopupAccentBrush}" />
                         <TextBlock Text="问点什么" FontSize="15" FontWeight="SemiBold" HorizontalAlignment="Center" />
-                        <TextBlock Text="输入问题后按 Enter，回答会流式显示在这里。"
+                        <TextBlock Text="输入问题或按 Ctrl+V 粘贴截图，按 Enter 发送。"
                                    FontSize="12" TextWrapping="Wrap" TextAlignment="Center" MaxWidth="280"
                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                     </StackPanel>
@@ -105,8 +105,13 @@
                                 <StackPanel Margin="0,0,0,18">
                                     <Border HorizontalAlignment="Right" Margin="28,0,0,0" Padding="11,8"
                                             CornerRadius="12,12,3,12" Background="{ThemeResource PopupAccentFillBrush}">
-                                        <TextBlock Text="{x:Bind Question}" FontSize="13" LineHeight="20" TextWrapping="Wrap"
-                                                   IsTextSelectionEnabled="True" />
+                                        <StackPanel Spacing="5">
+                                            <Image Source="{x:Bind ScreenshotPreview}" Visibility="{x:Bind ScreenshotVisibility}"
+                                                   MaxWidth="216" MaxHeight="108" Stretch="Uniform" HorizontalAlignment="Right"
+                                                   AutomationProperties.Name="已发送的截图" />
+                                            <TextBlock Text="{x:Bind Question}" FontSize="13" LineHeight="20" TextWrapping="Wrap"
+                                                       IsTextSelectionEnabled="True" />
+                                        </StackPanel>
                                     </Border>
                                     <TextBlock Text="QuickTranslate" FontSize="10" Margin="0,10,0,4"
                                                Foreground="{ThemeResource PopupAccentBrush}" />
@@ -146,6 +151,25 @@
                 BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" Background="Transparent">
             <StackPanel Spacing="8">
                 <InfoBar x:Name="AskErrorBar" IsOpen="False" IsClosable="True" Severity="Warning" Margin="0,0,0,2" />
+                <Grid x:Name="AttachmentPanel" Visibility="Collapsed" ColumnSpacing="10" Padding="4,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Border Width="80" Height="50" Background="{ThemeResource QtFieldBrush}" CornerRadius="6"
+                            BorderThickness="1" BorderBrush="{ThemeResource QtCardStrokeBrush}">
+                        <Image x:Name="AttachmentPreview" Stretch="Uniform" AutomationProperties.Name="待发送截图预览" />
+                    </Border>
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                        <TextBlock x:Name="AttachmentLabel" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Text="再次粘贴可替换" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    </StackPanel>
+                    <Button Grid.Column="2" Style="{StaticResource QtQuietIconButtonStyle}" VerticalAlignment="Center"
+                            Click="RemoveAttachment_Click" ToolTipService.ToolTip="移除截图" AutomationProperties.Name="移除截图">
+                        <FontIcon Glyph="&#xE711;" FontSize="12" />
+                    </Button>
+                </Grid>
                 <Grid>
                     <Border Background="{ThemeResource QtFieldBrush}"
                             BorderBrush="{ThemeResource QtCardStrokeBrush}" BorderThickness="1"
@@ -178,6 +202,11 @@
                         </TextBox>
                         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4"
                                     VerticalAlignment="Bottom">
+                            <Button x:Name="PasteScreenshotButton" Width="32" Height="44"
+                                    Style="{StaticResource QtQuietIconButtonStyle}" Click="PasteScreenshot_Click"
+                                    AutomationProperties.Name="粘贴截图" ToolTipService.ToolTip="粘贴截图（Ctrl+V）">
+                                <FontIcon Glyph="&#xE91B;" FontSize="16" />
+                            </Button>
                             <Button x:Name="CancelButton" Height="44" MinWidth="48"
                                     Style="{StaticResource QtQuietButtonStyle}"
                                     Content="取消" Visibility="Collapsed"
@@ -197,7 +226,7 @@
                             CornerRadius="12" Opacity="0" />
                 </Grid>
                 <Grid>
-                    <TextBlock Text="Enter 发送 · Shift+Enter 换行" FontSize="11"
+                    <TextBlock Text="Ctrl+V 粘贴截图 · Enter 发送 · Shift+Enter 换行" FontSize="11"
                                Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
                     <TextBlock Text="Esc 隐藏" FontSize="11" HorizontalAlignment="Right"
                                Foreground="{ThemeResource TextFillColorTertiaryBrush}" />

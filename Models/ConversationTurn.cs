@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Media;
 
 namespace QuickTranslate.Models;
 
@@ -9,6 +10,9 @@ public sealed class ConversationTurn : INotifyPropertyChanged
     public ConversationTurn(string question) => Question = question;
 
     public string Question { get; }
+    public ImageSource? ScreenshotPreview { get; init; }
+    public Visibility ScreenshotVisibility => ScreenshotPreview is null ? Visibility.Collapsed : Visibility.Visible;
+    internal byte[]? ScreenshotPng { get; set; }
     public string Answer { get; private set; } = string.Empty;
     public string Error { get; private set; } = string.Empty;
     public bool IsPending { get; private set; } = true;

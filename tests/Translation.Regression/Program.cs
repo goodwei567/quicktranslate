@@ -161,6 +161,59 @@ await Check("Chat and image follow-ups preserve whitespace", async () =>
     Require(await Collect(service.StreamAskAboutImageAsync([1], "result", "", "question", settings)) == "half half", "Image");
     Require(fixture.History.Count == 0 && fixture.Cache.Count == 0, "Follow-up saved as translation");
 });
+await Check("Quick questions keep the latest screenshot on its user turn across streaming and retry", async () =>
+{
+    using var fixture = new Fixture();
+    var png = new byte[24577];
+    new Random(42).NextBytes(png);
+    var handler = fixture.Handler;
+    fixture.Settings.ReasoningEffortByModel[fixture.Settings.ModelId] = "high";
+    List<ChatMessage> messages =
+    [
+        new("user", "第一张", [1, 2]),
+        new("assistant", "第一张的解释"),
+        new("user", "这张有什么不同？", png)
+    ];
+    handler.InspectContent = async (content, token) =>
+    {
+        var bytes = await content.ReadAsByteArrayAsync(token);
+        Require(bytes.LongLength == content.Headers.ContentLength, "Incorrect length");
+        using var doc = JsonDocument.Parse(bytes);
+        var root = doc.RootElement;
+        var turns = root.GetProperty("messages");
+        Require(turns.GetArrayLength() == messages.Count + 1, "Wrong number of turns");
+        Require(turns[1].GetProperty("content").GetString() == "第一张", "Older image attached");
+        Require(turns[2].GetProperty("role").GetString() == "assistant", "Changed role");
+        var parts = turns[3].GetProperty("content");
+        Require(parts[0].GetProperty("text").GetString() == messages[2].Content, "Changed uploaded question");
+        Require(parts[1].GetProperty("image_url").GetProperty("url").GetString() ==
+                "data:image/png;base64," + Convert.ToBase64String(png), "Wrong screenshot");
+        if (messages.Count > 3)
+            Require(turns[5].GetProperty("content").GetString() == "再解释一下", "Follow-up lost");
+    };
+    handler.Body = JsonResult;
+    handler.BadRequests = 1;
+    Require(await fixture.Service.ChatAsync(messages, fixture.Settings, default) == "complete", "Image request");
+    messages.Add(new("assistant", "complete"));
+    messages.Add(new("user", "再解释一下"));
+    handler.Body = Partial + Done;
+    handler.BadRequests = 1;
+    Require(await Collect(fixture.Service.StreamChatAsync(messages, fixture.Settings)) == "half", "Stream");
+    Require(handler.Calls == 4 && fixture.History.Count == 0 && fixture.Cache.Count == 0, "Retry or local storage");
+});
+await Check("Quick questions keep text-only messages as strings without image data", async () =>
+{
+    using var fixture = new Fixture();
+    fixture.Handler.Body = JsonResult;
+    fixture.Handler.InspectContent = async (content, token) =>
+    {
+        using var doc = JsonDocument.Parse(await content.ReadAsByteArrayAsync(token));
+        var turns = doc.RootElement.GetProperty("messages");
+        Require(turns[1].GetProperty("content").GetString() == "普通文本", "Text changed");
+        Require(!turns.GetRawText().Contains("image_url"), "Unexpected screenshot");
+    };
+    await fixture.Service.ChatAsync([new("user", "普通文本")], fixture.Settings, default);
+});
 await Check("Saved history keeps favorites and omits derived display fields", () =>
 {
     using var fixture = new Fixture();

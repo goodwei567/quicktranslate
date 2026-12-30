@@ -4,6 +4,13 @@ All notable changes to QuickTranslate are documented here.
 
 ## [Unreleased]
 
+## [1.3.4] - 2026-12-30
+
+### Added
+
+- Paste a screenshot into Quick Ask with Ctrl+V or the image button. Preview, replace or remove it before sending it with an optional question.
+- Keep the latest screenshot available for follow-up questions and retries, with support for streaming and non-streaming vision models.
+
 ## [1.3.3] - 2026-12-30
 
 ### Added

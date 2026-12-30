@@ -9,8 +9,10 @@ using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media.Imaging;
 using QuickTranslate.Models;
 using QuickTranslate.Services;
+using Windows.ApplicationModel.DataTransfer;
 using Windows.Graphics;
 using Windows.UI.Core;
 using WinRT.Interop;
@@ -33,6 +35,8 @@ public sealed partial class QuickAskWindow : Window
     private readonly ThemeSettings _themeSettings;
     private AppSettings _settings;
     private CancellationTokenSource? _activeCancellation;
+    private CancellationTokenSource? _pasteCancellation;
+    private byte[]? _pendingPng;
     private bool _isSending;
     private bool _syncingModel;
     private bool _isRefreshingModels;
@@ -290,12 +294,101 @@ public sealed partial class QuickAskWindow : Window
         }
     }
 
+    private DataPackageView? GetClipboardImage(bool showMissing)
+    {
+        try
+        {
+            var content = Clipboard.GetContent();
+            if (content.Contains(StandardDataFormats.Bitmap))
+            {
+                return content;
+            }
+            if (showMissing)
+            {
+                AskErrorBar.Message = "剪贴板里没有图片。请先截图或复制图片。";
+                AskErrorBar.IsOpen = true;
+            }
+        }
+        catch (Exception)
+        {
+            AskErrorBar.Message = "暂时无法读取剪贴板，请稍后重试。";
+            AskErrorBar.IsOpen = true;
+        }
+        return null;
+    }
+
+    private async void PasteScreenshot_Click(object sender, RoutedEventArgs e)
+    {
+        if (GetClipboardImage(showMissing: true) is { } image)
+        {
+            await PasteScreenshotAsync(image);
+        }
+        if (!IsClosed) QuestionTextBox.Focus(FocusState.Programmatic);
+    }
+
+    private async Task PasteScreenshotAsync(DataPackageView image)
+    {
+        _pasteCancellation?.Cancel();
+        using var paste = CancellationTokenSource.CreateLinkedTokenSource(LifetimeToken);
+        _pasteCancellation = paste;
+        UpdateComposerState();
+        try
+        {
+            var (png, width, height) = await ScreenshotCaptureService.ReadClipboardImageAsync(image, paste.Token);
+            using var stream = new MemoryStream(png, writable: false).AsRandomAccessStream();
+            var preview = new BitmapImage();
+            if (width >= height && width > 320) preview.DecodePixelWidth = 320;
+            else if (height > 320) preview.DecodePixelHeight = 320;
+            await preview.SetSourceAsync(stream).AsTask(paste.Token);
+            paste.Token.ThrowIfCancellationRequested();
+
+            _pendingPng = png;
+            AttachmentPreview.Source = preview;
+            AttachmentLabel.Text = $"截图  {width} × {height}";
+            AttachmentPanel.Visibility = Visibility.Visible;
+            QuestionTextBox.PlaceholderText = "想问这张图什么？";
+            AskErrorBar.IsOpen = false;
+        }
+        catch (OperationCanceledException) when (paste.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            if (paste.IsCancellationRequested) return;
+            AskErrorBar.Message = ex is InvalidDataException ? ex.Message : "无法读取这张图片，请重新截图后粘贴。";
+            AskErrorBar.IsOpen = true;
+        }
+        finally
+        {
+            if (ReferenceEquals(_pasteCancellation, paste))
+            {
+                _pasteCancellation = null;
+                UpdateComposerState();
+            }
+        }
+    }
+
+    private void ClearAttachment()
+    {
+        _pasteCancellation?.Cancel();
+        _pasteCancellation = null;
+        _pendingPng = null;
+        AttachmentPreview.Source = null;
+        AttachmentPanel.Visibility = Visibility.Collapsed;
+        QuestionTextBox.PlaceholderText = "问点什么…";
+        UpdateComposerState();
+    }
+
+    private void RemoveAttachment_Click(object sender, RoutedEventArgs e)
+    {
+        ClearAttachment();
+        QuestionTextBox.Focus(FocusState.Programmatic);
+    }
+
     private void SendButton_Click(object sender, RoutedEventArgs e) => _ = SendAsync();
 
     private async Task SendAsync()
     {
         var question = QuestionTextBox.Text.Trim();
-        if (_isSending || string.IsNullOrWhiteSpace(question) || IsClosed)
+        if (_isSending || IsClosed || _pasteCancellation != null || (question.Length == 0 && _pendingPng is null))
         {
             return;
         }
@@ -309,10 +402,15 @@ public sealed partial class QuickAskWindow : Window
 
         AskErrorBar.IsOpen = false;
         _autoFollowBottom = true;
-        var turn = new ConversationTurn(question);
+        var turn = new ConversationTurn(question.Length == 0 ? "请解读这张截图。" : question)
+        {
+            ScreenshotPng = _pendingPng,
+            ScreenshotPreview = AttachmentPreview.Source
+        };
         _conversation.Add(turn);
         EmptyStatePanel.Visibility = Visibility.Collapsed;
         QuestionTextBox.Text = string.Empty;
+        ClearAttachment();
         ResetImeState();
         ScrollToLatest(animated: false);
         await AnswerAsync(turn);
@@ -361,6 +459,19 @@ public sealed partial class QuickAskWindow : Window
             }
 
             turn.Complete(answer);
+            // Keep the thumbnail in the transcript, but only the most recent
+            // successful screenshot is needed for subsequent questions.
+            if (turn.ScreenshotPng != null)
+            {
+                var hasNewerImage = false;
+                for (var i = _conversation.Count - 1; i >= 0; i--)
+                {
+                    var previous = _conversation[i];
+                    if (previous.ScreenshotPng == null || previous.Error.Length != 0) continue;
+                    if (hasNewerImage) previous.ScreenshotPng = null;
+                    hasNewerImage = true;
+                }
+            }
         }
         catch (OperationCanceledException)
         {
@@ -388,10 +499,10 @@ public sealed partial class QuickAskWindow : Window
         var messages = new List<ChatMessage>();
         foreach (var turn in ConversationTurn.CompletedBefore(_conversation, current).TakeLast(MaxHistoryTurns))
         {
-            messages.Add(new ChatMessage("user", turn.Question));
+            messages.Add(new ChatMessage("user", turn.Question, turn.ScreenshotPng));
             messages.Add(new ChatMessage("assistant", turn.Answer));
         }
-        messages.Add(new ChatMessage("user", current.Question));
+        messages.Add(new ChatMessage("user", current.Question, current.ScreenshotPng));
         return messages;
     }
 
@@ -428,6 +539,7 @@ public sealed partial class QuickAskWindow : Window
         }
 
         _conversation.Clear();
+        ClearAttachment();
         EmptyStatePanel.Visibility = Visibility.Visible;
         AskErrorBar.IsOpen = false;
         UpdateComposerState();
@@ -460,7 +572,8 @@ public sealed partial class QuickAskWindow : Window
             return;
         }
 
-        SendButton.IsEnabled = !_isSending && !string.IsNullOrWhiteSpace(QuestionTextBox.Text);
+        SendButton.IsEnabled = !_isSending && _pasteCancellation is null &&
+            (_pendingPng != null || !string.IsNullOrWhiteSpace(QuestionTextBox.Text));
     }
 
     private void ResetImeState()
@@ -519,6 +632,18 @@ public sealed partial class QuickAskWindow : Window
 
     private async void QuestionTextBox_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
     {
+        // A text box may suppress its native Paste event for bitmap-only clipboard data.
+        // Only take over Ctrl+V for an image. Let the editor handle all text pastes.
+        if (e.Key == VirtualKey.V &&
+            (InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control) & CoreVirtualKeyStates.Down) != 0 &&
+            (InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift) & CoreVirtualKeyStates.Down) == 0 &&
+            GetClipboardImage(showMissing: false) is { } image)
+        {
+            e.Handled = true;
+            if (!e.KeyStatus.WasKeyDown) await PasteScreenshotAsync(image);
+            return;
+        }
+
         if (e.Key != VirtualKey.Enter)
         {
             return;

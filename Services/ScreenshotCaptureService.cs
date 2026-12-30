@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.WindowsRuntime;
+using Windows.ApplicationModel.DataTransfer;
 using Windows.Graphics;
 using Windows.Graphics.Imaging;
 using Windows.Storage.Streams;
@@ -576,19 +577,51 @@ public sealed class ScreenshotCaptureService
     {
         using var softwareBitmap = new SoftwareBitmap(BitmapPixelFormat.Bgra8, width, height, BitmapAlphaMode.Premultiplied);
         softwareBitmap.CopyFromBuffer(bgraPixels.AsBuffer());
-        using var stream = new InMemoryRandomAccessStream();
-        var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, stream).AsTask(cancellationToken);
-        encoder.SetSoftwareBitmap(softwareBitmap);
+        return await EncodePngAsync(softwareBitmap, cancellationToken);
+    }
 
+    internal static async Task<(byte[] Png, int Width, int Height)> ReadClipboardImageAsync(
+        DataPackageView content, CancellationToken token)
+    {
+        var reference = await content.GetBitmapAsync().AsTask(token);
+        using var source = await reference.OpenReadAsync().AsTask(token);
+        var decoder = await BitmapDecoder.CreateAsync(source).AsTask(token);
+        var width = decoder.PixelWidth;
+        var height = decoder.PixelHeight;
+        if (width == 0 || height == 0 || (ulong)width * height > 36_000_000)
+        {
+            throw new InvalidDataException("截图尺寸过大或无效，请缩小截图范围后重试。");
+        }
+
+        // Ask the decoder for the upload size so the UI does not retain a full
+        // desktop-sized software bitmap while it encodes the PNG.
+        var transform = new BitmapTransform();
+        ScaleScreenshot(transform, (int)width, (int)height);
+        using var bitmap = await decoder.GetSoftwareBitmapAsync(BitmapPixelFormat.Bgra8,
+            BitmapAlphaMode.Premultiplied, transform, ExifOrientationMode.RespectExifOrientation,
+            ColorManagementMode.ColorManageToSRgb).AsTask(token);
+        var png = await EncodePngAsync(bitmap, token);
+        return (png, (int)width, (int)height);
+    }
+
+    private static void ScaleScreenshot(BitmapTransform transform, int width, int height)
+    {
         const int maxDimension = 2048;
         if (width > maxDimension || height > maxDimension)
         {
             var scale = (double)maxDimension / Math.Max(width, height);
-            encoder.BitmapTransform.ScaledWidth = Math.Max(1u, (uint)Math.Round(width * scale));
-            encoder.BitmapTransform.ScaledHeight = Math.Max(1u, (uint)Math.Round(height * scale));
-            encoder.BitmapTransform.InterpolationMode = BitmapInterpolationMode.Fant;
+            transform.ScaledWidth = Math.Max(1u, (uint)Math.Round(width * scale));
+            transform.ScaledHeight = Math.Max(1u, (uint)Math.Round(height * scale));
+            transform.InterpolationMode = BitmapInterpolationMode.Fant;
         }
+    }
 
+    private static async Task<byte[]> EncodePngAsync(SoftwareBitmap softwareBitmap, CancellationToken cancellationToken)
+    {
+        using var stream = new InMemoryRandomAccessStream();
+        var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, stream).AsTask(cancellationToken);
+        encoder.SetSoftwareBitmap(softwareBitmap);
+        ScaleScreenshot(encoder.BitmapTransform, softwareBitmap.PixelWidth, softwareBitmap.PixelHeight);
         await encoder.FlushAsync().AsTask(cancellationToken);
         stream.Seek(0);
         var bytes = new byte[stream.Size];
