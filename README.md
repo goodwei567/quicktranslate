@@ -35,6 +35,16 @@ QuickTranslate 是一个面向 Windows 10/11 的划词翻译与文字处理工�
 - **精简版**的文件名以 `-win-x64-lite.zip` 结尾，适合已安装 .NET 8 和 Windows App Runtime 2.6 或兼容版本的电脑。
 - **完整版**的文件名以 `-win-x64.zip` 结尾，自带运行库。如果不确定电脑上有哪些运行库，建议使用完整版。
 
+### 可选的自动更新启动器
+
+如果电脑已具备精简版所需的运行库，可以从上面的 Releases 页面下载 `QuickTranslate.Launcher.exe`。启动器使用普通用户权限，首次运行需要联网。
+
+1. 从托盘退出旧版，将启动器放到 `%LOCALAPPDATA%\Programs\QuickTranslate\QuickTranslate.Launcher.exe`。如果目录不存在，请先创建。
+2. 运行启动器，将桌面和开始菜单的快捷方式指向它。已有的普通权限开机启动设置会沿用，并同步更新登录和解锁入口。
+3. 每次程序完全退出后，通过启动器再打开时，会检查本仓库的 GitHub 最新正式版。新版精简包下载后会核对大小、GitHub 提供的 SHA-256 和程序版本，通过后才会启用。断网、超时或校验失败时，继续使用已安装的正式版。正在运行的托盘实例会保留对话，退出后再启动才更新。
+
+正式版分别保存在启动器旁的 `versions` 子目录。启动器不会自动更新自身。直接运行其他目录中的 `QuickTranslate.exe` 会跳过更新检查。要停用自动更新，请在退出后移走启动器，改用所需版本的程序并调整快捷方式。启动错误可查看启动器旁的 `last-launch-error.log`。
+
 ### 从源码构建
 
 - .NET 8 SDK。
@@ -67,7 +77,7 @@ QuickTranslate 是一个面向 Windows 10/11 的划词翻译与文字处理工�
 - **开机启动**默认关闭。开启并保存后，会在当前用户的 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 下写入 `QuickTranslate` 启动项。
 - **关闭后缩小到托盘**默认开启。关闭后，点击主窗口的 X 会直接退出。
 - **管理员模式**默认关闭。开启后，遇到管理员权限窗口时会请求 UAC 并重启到管理员模式。
-- 移动或删除程序目录后，需要重新保存开机启动设置。
+- 普通权限下启用开机启动后，应用会在启动时检查登录和解锁路径。未安装启动器时，移动目录后请先运行新位置的程序。
 
 管理员模式不会绕过 UAC。程序位于用户可写目录时，不会创建最高权限的开机启动任务；如需免 UAC 开机启动，请将程序安装到 `C:\Program Files\QuickTranslate` 等受保护目录。管理员模式下只允许连接本机 Magpie 地址。
 
@@ -92,6 +102,8 @@ dotnet build .\QuickTranslate.csproj -c Release -p:Platform=x64 -p:RuntimeIdenti
 
 ```powershell
 dotnet run --project .\tests\Translation.Regression -c Release
+dotnet run --project .\tests\Formula.Regression -c Release
+dotnet run --project .\tests\Launcher.Regression -c Release
 ```
 
 ## 隐私与限制

@@ -4,6 +4,17 @@ All notable changes to QuickTranslate are documented here.
 
 ## [Unreleased]
 
+## [1.3.3] - 2026-12-30
+
+### Added
+
+- Offer an optional Windows x64 launcher that checks this repository for stable releases at startup, verifies the lite package against GitHub's SHA-256 digest and uses an installed version if the check or download fails.
+
+### Fixed
+
+- Keep normal logon and unlock entries pointed at the installed launcher and repair stale unlock tasks independently of the logon entry.
+- Render boxed equations and LaTeX commands immediately followed by an equals sign. Keep the full width of aligned equations when a continuation row starts with an empty cell.
+
 ## [1.3.2] - 2026-12-27
 
 ### Changed

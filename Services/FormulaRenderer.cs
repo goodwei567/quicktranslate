@@ -1,4 +1,9 @@
+using System.Text.RegularExpressions;
 using CSharpMath.Atom;
+using CSharpMath.Atom.Atoms;
+using CSharpMath.Display;
+using CSharpMath.Display.Displays;
+using CSharpMath.Rendering.BackEnd;
 using CSharpMath.SkiaSharp;
 using SkiaSharp;
 
@@ -16,6 +21,19 @@ internal static class FormulaRenderer
     private static readonly Queue<CacheKey> Order = [];
     private static int _cacheBytes;
     private sealed record CacheKey(MathFormula Formula, float FontSize, uint Color);
+
+    static FormulaRenderer()
+    {
+        // Let the parser handle nested arguments and alignment. Color.Empty marks a
+        // group for an outline, without taking a real background color away from users.
+        LaTeXSettings.Commands.Add(@"\boxed", (parser, _, _) => parser.ReadArgument().Bind(inner =>
+            LaTeXSettings.OkStyled(new MathList
+            {
+                new Space(CSharpMath.Structures.Space.MediumSpace),
+                new ColorBox(System.Drawing.Color.Empty, inner),
+                new Space(CSharpMath.Structures.Space.MediumSpace)
+            })));
+    }
 
     internal static void ReleaseMemory()
     {
@@ -75,21 +93,32 @@ internal static class FormulaRenderer
             TextColor = new SKColor(color),
             LineStyle = formula.IsDisplay ? LineStyle.Display : LineStyle.Text,
             DisplayErrorInline = false,
-            LaTeX = formula.LaTeX
+            // CSharpMath 0.5.1 reads the '=' in "\mu=..." as part of the control word.
+            // Only separate commands for typesetting, keeping the original answer intact.
+            LaTeX = formula.LaTeX.Contains('=')
+                ? Regex.Replace(formula.LaTeX, @"\\[A-Za-z]+(?==)", "$0 ")
+                : formula.LaTeX
         };
         if (painter.ErrorMessage is not null)
         {
             return null;
         }
         var bounds = painter.Measure();
-        if (!float.IsFinite(bounds.Width) || !float.IsFinite(bounds.Height) ||
-            bounds.Width <= 0 || bounds.Height <= 0 || bounds.Width > 1800 || bounds.Height > 600)
+        if (painter.Display is null || bounds.Width <= 0 || bounds.Height <= 0)
+        {
+            return null;
+        }
+
+        List<SKRect>? frames = null;
+        var layout = MeasureLayout(painter.Display, 0, 0, ref frames);
+        if (!float.IsFinite(layout.Width) || !float.IsFinite(layout.Height) ||
+            layout.Width <= 0 || layout.Height <= 0 || layout.Width > 1800 || layout.Height > 600)
         {
             return null;
         }
         const float padding = 3;
-        var width = (int)Math.Ceiling((bounds.Width + padding * 2) * Scale);
-        var height = (int)Math.Ceiling((bounds.Height + padding * 2) * Scale);
+        var width = (int)Math.Ceiling((layout.Width + padding * 2) * Scale);
+        var height = (int)Math.Ceiling((layout.Height + padding * 2) * Scale);
         if ((long)width * height > 2_000_000)
         {
             return null;
@@ -101,9 +130,46 @@ internal static class FormulaRenderer
         }
         surface.Canvas.Clear(SKColors.Transparent);
         surface.Canvas.Scale(Scale);
-        painter.Draw(surface.Canvas, padding, -bounds.Y + padding);
+        surface.Canvas.Translate(padding - layout.Left, padding - layout.Top);
+        painter.Draw(surface.Canvas, 0, 0);
+        if (frames is not null)
+        {
+            using var pen = new SKPaint
+            {
+                Style = SKPaintStyle.Stroke, Color = painter.TextColor,
+                StrokeWidth = Math.Max(0.8f, fontSize / 16), IsAntialias = true
+            };
+            foreach (var frame in frames)
+            {
+                surface.Canvas.DrawRect(frame, pen);
+            }
+        }
         using var image = surface.Snapshot();
         using var png = image.Encode(SKEncodedImageFormat.Png, 100);
         return new(png.ToArray(), width / Scale, height / Scale);
+    }
+
+    // A continuation row in an aligned environment can start at an empty first
+    // column. Its reported width then omits the indent of the second column.
+    private static SKRect MeasureLayout(IDisplay<Fonts, Glyph> display, float x, float baseline,
+        ref List<SKRect>? frames)
+    {
+        x += display.Position.X;
+        baseline -= display.Position.Y;
+        var rect = new SKRect(x, baseline - display.Ascent, x + display.Width, baseline + display.Descent);
+        if (display is ListDisplay<Fonts, Glyph> list)
+        {
+            foreach (var child in list.Displays)
+            {
+                rect = SKRect.Union(rect, MeasureLayout(child, x, baseline, ref frames));
+            }
+        }
+        if (display.BackColor is { IsEmpty: true })
+        {
+            display.BackColor = null;
+            rect.Inflate(2, 2);
+            (frames ??= []).Add(rect);
+        }
+        return rect;
     }
 }

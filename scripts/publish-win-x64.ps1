@@ -1,12 +1,16 @@
 [CmdletBinding()]
 param(
-    [string]$Version = "1.3.2",
+    [string]$Version,
     [ValidateSet("Portable", "Lite", "Both")]
     [string]$Mode = "Portable"
 )
 
 $ErrorActionPreference = "Stop"
 $projectRoot = Split-Path -Parent $PSScriptRoot
+if (-not $Version) {
+    $project = [xml](Get-Content -LiteralPath (Join-Path $projectRoot 'QuickTranslate.csproj') -Raw -Encoding UTF8)
+    $Version = $project.SelectSingleNode('/Project/PropertyGroup/Version').InnerText
+}
 $artifactsRoot = Join-Path $projectRoot "artifacts"
 $dotnetCmd = Get-Command dotnet -ErrorAction SilentlyContinue
 $dotnet = if ($dotnetCmd) { $dotnetCmd.Source } else { "C:\Program Files\dotnet\dotnet.exe" }

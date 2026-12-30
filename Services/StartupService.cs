@@ -53,7 +53,7 @@ public sealed class StartupService
         }
 
         var registeredPath = ExtractExecutablePath(command);
-        var currentPath = Environment.ProcessPath;
+        var currentPath = UpdatePaths.NormalStartupPath(Environment.ProcessPath);
         var matchesCurrent = registeredPath is not null && currentPath is not null &&
             string.Equals(NormalizePath(registeredPath), NormalizePath(currentPath), StringComparison.OrdinalIgnoreCase);
         return new StartupStatus(
@@ -131,6 +131,8 @@ public sealed class StartupService
                 else
                 {
                     RemoveElevatedStartupTask();
+                    // The Run entry can be current while an old unlock task still points at a previous build.
+                    EnsureUnlockTask();
                 }
                 return;
             }
@@ -164,6 +166,7 @@ public sealed class StartupService
 
     private void EnsureNormalRegistration(string executablePath)
     {
+        executablePath = UpdatePaths.NormalStartupPath(executablePath)!;
         using var key = Registry.CurrentUser.CreateSubKey(RunKeyPath, writable: true)
             ?? throw new IOException("无法打开当前用户的开机启动设置。");
         key.SetValue(ValueName, BuildCommand(executablePath), RegistryValueKind.String);
@@ -178,7 +181,7 @@ public sealed class StartupService
     public void EnsureUnlockTask(string? executablePath = null)
     {
         LastUnlockTaskError = null;
-        executablePath ??= Environment.ProcessPath;
+        executablePath ??= UpdatePaths.NormalStartupPath(Environment.ProcessPath);
         if (string.IsNullOrWhiteSpace(executablePath) || !File.Exists(executablePath))
         {
             LastUnlockTaskError = "无法确定当前程序路径，未能注册解锁后自动启动。";
