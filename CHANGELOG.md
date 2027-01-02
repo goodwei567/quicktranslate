@@ -4,6 +4,12 @@ All notable changes to QuickTranslate are documented here.
 
 ## [Unreleased]
 
+## [1.3.6] - 2027-01-02
+
+### Fixed
+
+- Use installed system fonts for characters missing from the math fonts, including Chinese text inside LaTeX formulas. Preserve the original formula source when a required glyph is unavailable.
+
 ## [1.3.5] - 2027-01-02
 
 ### Fixed

@@ -1,5 +1,6 @@
 using CSharpMath.Atom;
 using CSharpMath.SkiaSharp;
+using System.Globalization;
 using QuickTranslate.Services;
 using SkiaSharp;
 
@@ -21,6 +22,8 @@ const string recurrence = """
     """;
 const string fixedPoint = @"E_0\bigl[1-(1-p)S\bigr]=S.";
 const string boxed = @"\boxed{\operatorname{Var}(X)=E[X^2]-(E[X])^2}.";
+const string chineseLabel = "第一个月支出为";
+const string probability = @"\Pr(A)=\sum_{i=1}^{4}P_i\Pr(A\mid\text{" + chineseLabel + " }i).";
 const string reply = "设均值为 \\(" + mean + "\\)。\n\n$$\n" + derivation + "\n$$\n\n$$" + boxed + "$$";
 var parts = MathMarkdownProcessor.Process(reply).Formulas.Values.ToArray();
 Check(parts.SequenceEqual(new MathFormula[] { new(mean, false), new(derivation, true), new(boxed, true) }),
@@ -91,6 +94,38 @@ Check((await Render(new MathFormula(@"\dfrac{1}{2}+\frac{3}{4}", false))).Png.Se
         (await Render(new MathFormula(@"\left.\displaystyle\frac{1}{2}\right.+\frac{3}{4}", false))).Png),
     "The fraction style change stays inside the fraction group");
 
+var probabilityParts = MathMarkdownProcessor.Process("\\(" + probability + "\\)\n\n$$" + probability + "$$").Formulas.Values.ToArray();
+Check(probabilityParts.SequenceEqual(new MathFormula[] { new(probability, false), new(probability, true) }),
+    "The Chinese probability formula preserves its original source");
+if (chineseLabel.All(HasSystemGlyph))
+{
+    foreach (var formula in probabilityParts)
+    {
+        var rendered = await Render(formula);
+        var boxes = await Render(formula with { LaTeX = probability.Replace(chineseLabel, new string('□', chineseLabel.Length)) });
+        Check(!rendered.Png.SequenceEqual(boxes.Png),
+            $"The {(formula.IsDisplay ? "display" : "inline")} probability formula renders Chinese glyphs");
+    }
+    var first = await Render(new MathFormula(@"\text{第}", false));
+    var one = await Render(new MathFormula(@"\text{一}", false));
+    Check(!first.Png.SequenceEqual(one.Png), "Distinct Chinese characters render distinct shapes");
+
+    var nested = await Render(new MathFormula(@"\frac{P_{\text{第一个月}}}{\sqrt{\text{支出}}}", true));
+    using var nestedBitmap = SKBitmap.Decode(nested.Png);
+    Check(InkWidth(nestedBitmap) > 0 && InkWidth(nestedBitmap) < nestedBitmap.Width - 4,
+        "Chinese text fits the bounds of scripts, fractions and roots");
+    FormulaRenderer.ReleaseMemory();
+    Check((await Render(new MathFormula(@"\text{第}", false))).Png.SequenceEqual(first.Png),
+        "The system font can be loaded again after idle cleanup");
+}
+else
+{
+    Check(await FormulaRenderer.RenderAsync(probabilityParts[1], 14, 0xff000000) is null,
+        "When Chinese fonts are unavailable, keep the formula source");
+}
+Check(await FormulaRenderer.RenderAsync(new MathFormula("\\text{\U0010FFFF}", true), 14, 0xff000000) is null,
+    "A missing glyph falls back to source without drawing a tofu box");
+
 Check(await FormulaRenderer.RenderAsync(new MathFormula(@"\boxed{a", true), 14, 0xff000000) is null,
     "Unbalanced box falls back to source");
 Check(await FormulaRenderer.RenderAsync(new MathFormula(@"\notARealCommand{x}", true), 14, 0xff000000) is null,
@@ -102,6 +137,13 @@ Check(MathMarkdownProcessor.Process("`\\(" + mean + "\\)`").Formulas.Count == 0,
     "Inline code stays literal");
 FormulaRenderer.ReleaseMemory();
 Check((await Render(parts[0])).Png.SequenceEqual(compact.Png), "Cache eviction preserves rendering");
+
+static bool HasSystemGlyph(char character)
+{
+    using var face = SKFontManager.Default.MatchCharacter(null, SKFontStyle.Normal,
+        [CultureInfo.CurrentUICulture.Name], character);
+    return face is not null && face.GetGlyph(character) != 0;
+}
 
 static int InkWidth(SKBitmap bitmap)
 {

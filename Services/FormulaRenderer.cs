@@ -4,7 +4,6 @@ using CSharpMath.Atom.Atoms;
 using CSharpMath.Display;
 using CSharpMath.Display.Displays;
 using CSharpMath.Rendering.BackEnd;
-using CSharpMath.SkiaSharp;
 using SkiaSharp;
 
 namespace QuickTranslate.Services;
@@ -103,6 +102,7 @@ internal static class FormulaRenderer
             Cache.Clear();
             Order.Clear();
             _cacheBytes = 0;
+            FormulaMathPainter.ReleaseFallbackFont();
         }
     }
 
@@ -148,7 +148,7 @@ internal static class FormulaRenderer
 
     private static FormulaImage? Draw(MathFormula formula, float fontSize, uint color)
     {
-        var painter = new MathPainter
+        var painter = new FormulaMathPainter
         {
             FontSize = fontSize,
             TextColor = new SKColor(color),
