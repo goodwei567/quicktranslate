@@ -19,7 +19,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
-    <Version>1.3.4</Version>
+    <Version>1.3.5</Version>
     <Authors>goodwei567</Authors>
     <Description>Windows selection, screenshot, and free-form AI assistant powered by a local Magpie OpenAI-compatible API.</Description>
     <RepositoryUrl>https://github.com/goodwei567/quicktranslate</RepositoryUrl>

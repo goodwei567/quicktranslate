@@ -4,6 +4,13 @@ All notable changes to QuickTranslate are documented here.
 
 ## [Unreleased]
 
+## [1.3.5] - 2027-01-02
+
+### Fixed
+
+- Render all four explicit LaTeX delimiter sizes, named absolute-value and norm delimiters, and display- and text-style fractions.
+- Scale formula images with the answer width during and after streaming so long equations fit when the window narrows.
+
 ## [1.3.4] - 2026-12-30
 
 ### Added

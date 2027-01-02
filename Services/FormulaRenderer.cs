@@ -33,6 +33,67 @@ internal static class FormulaRenderer
                 new ColorBox(System.Drawing.Color.Empty, inner),
                 new Space(CSharpMath.Structures.Space.MediumSpace)
             })));
+
+        RegisterDelimiterAliases();
+        RegisterSizedDelimiters("big", 1.2f);
+        RegisterSizedDelimiters("Big", 1.8f);
+        RegisterSizedDelimiters("bigg", 2.4f);
+        RegisterSizedDelimiters("Bigg", 3.0f);
+
+        RegisterStyledFraction(@"\dfrac", LineStyle.Display);
+        RegisterStyledFraction(@"\tfrac", LineStyle.Text);
+    }
+
+    private static void RegisterDelimiterAliases()
+    {
+        foreach (var (left, right, glyph) in new[]
+        {
+            (@"\lvert", @"\rvert", "|"),
+            (@"\lVert", @"\rVert", "\u2016")
+        })
+        {
+            LaTeXSettings.BoundaryDelimiters.Add(left, new Boundary(glyph));
+            LaTeXSettings.BoundaryDelimiters.Add(right, new Boundary(glyph));
+            LaTeXSettings.Commands.Add(left, (_, _, _) => LaTeXSettings.Ok(new Open(glyph)));
+            LaTeXSettings.Commands.Add(right, (_, _, _) => LaTeXSettings.Ok(new Close(glyph)));
+        }
+
+        LaTeXSettings.BoundaryDelimiters.Add(@"\backslash", new Boundary("\\"));
+    }
+
+    private static void RegisterSizedDelimiters(string name, float heightInEm)
+    {
+        foreach (var suffix in new[] { "", "l", "r", "m" })
+        {
+            var command = name + suffix;
+            LaTeXSettings.Commands.Add("\\" + command, (parser, _, _) =>
+                parser.ReadDelimiter(command).Bind(delimiter =>
+                {
+                    if (delimiter == Boundary.Empty)
+                    {
+                        return LaTeXSettings.Ok(null);
+                    }
+
+                    // A zero-width vertical strut lets the typesetter select a taller
+                    // glyph with its native delimiter sizing, even for an unpaired delimiter.
+                    const float mathAxisInEm = 0.25f;
+                    const float delimiterFactor = 1.802f;
+                    var depth = heightInEm / delimiterFactor - mathAxisInEm;
+                    var strut = new RaiseBox(-depth * CSharpMath.Structures.Space.EmWidth, new MathList());
+                    var right = suffix == "r";
+                    return LaTeXSettings.Ok(new Inner(right ? Boundary.Empty : delimiter,
+                        new MathList(strut), right ? delimiter : Boundary.Empty));
+                }));
+        }
+    }
+
+    private static void RegisterStyledFraction(string command, LineStyle style)
+    {
+        LaTeXSettings.Commands.Add(command, (parser, _, _) =>
+            parser.ReadArgument().Bind(numerator => parser.ReadArgument().Bind(denominator =>
+                // Group the style change so the rest of the formula keeps its current style.
+                LaTeXSettings.Ok(new Inner(Boundary.Empty,
+                    new MathList(new Style(style), new Fraction(numerator, denominator)), Boundary.Empty)))));
     }
 
     internal static void ReleaseMemory()

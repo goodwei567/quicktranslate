@@ -746,10 +746,7 @@ public sealed class MathMarkdownTextBlock : UserControl
 
             var bitmap = await owner.GetOrCreateBitmapAsync(formula, rendered, _argb);
             image.Source = bitmap;
-            var available = owner.ActualWidth > 0 ? Math.Max(100, owner.ActualWidth - 32) : 420;
-            var ratio = Math.Min(1, available / rendered.Width);
-            image.Width = rendered.Width * ratio;
-            image.Height = rendered.Height * ratio;
+            FitToAnswerWidth(image, rendered.Width, rendered.Height);
             if (!formula.IsDisplay)
             {
                 image.Transform3D = new Microsoft.UI.Xaml.Media.Media3D.CompositeTransform3D { TranslateY = 3 };
@@ -757,6 +754,33 @@ public sealed class MathMarkdownTextBlock : UserControl
             AutomationProperties.SetName(image, formula.LaTeX);
             ToolTipService.SetToolTip(image, formula.LaTeX);
             return image;
+        }
+
+        private void FitToAnswerWidth(Image image, double width, double height)
+        {
+            void Resize(double answerWidth)
+            {
+                var available = answerWidth > 0 ? Math.Max(1, answerWidth - 32) : 420;
+                var ratio = Math.Min(1, available / width);
+                image.Width = width * ratio;
+                image.Height = height * ratio;
+            }
+
+            void OnAnswerSizeChanged(object sender, SizeChangedEventArgs args)
+            {
+                if (args.PreviousSize.Width != args.NewSize.Width)
+                {
+                    Resize(args.NewSize.Width);
+                }
+            }
+
+            Resize(owner.ActualWidth);
+            image.Loaded += (_, _) =>
+            {
+                owner.SizeChanged += OnAnswerSizeChanged;
+                Resize(owner.ActualWidth);
+            };
+            image.Unloaded += (_, _) => owner.SizeChanged -= OnAnswerSizeChanged;
         }
     }
 }

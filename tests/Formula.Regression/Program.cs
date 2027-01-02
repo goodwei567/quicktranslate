@@ -12,6 +12,14 @@ const string derivation = """
     &=E[X^2]-\mu^2.
     \end{aligned}
     """;
+const string recurrence = """
+    \begin{aligned}
+    E_{k-2}&=1+pE_{k-1}+(1-p)E_0\\
+    &=1+p\bigl[1+(1-p)E_0\bigr]+(1-p)E_0\\
+    &=1+p+(1-p)(1+p)E_0.
+    \end{aligned}
+    """;
+const string fixedPoint = @"E_0\bigl[1-(1-p)S\bigr]=S.";
 const string boxed = @"\boxed{\operatorname{Var}(X)=E[X^2]-(E[X])^2}.";
 const string reply = "设均值为 \\(" + mean + "\\)。\n\n$$\n" + derivation + "\n$$\n\n$$" + boxed + "$$";
 var parts = MathMarkdownProcessor.Process(reply).Formulas.Values.ToArray();
@@ -46,6 +54,43 @@ using (var image = SKBitmap.Decode((await Render(parts[2])).Png))
 }
 
 await Render(new MathFormula(@"\boxed{\frac{\alpha=1}{\sqrt{a^2+b^2}}}+\boxed{y}", true));
+var sized = MathMarkdownProcessor.Process("$$\n" + recurrence + "\n$$\n\n\\(" + fixedPoint + "\\)");
+Check(sized.Formulas.Values.SequenceEqual(new MathFormula[] { new(recurrence, true), new(fixedPoint, false) }),
+    "Sized delimiters preserve the original inline and display source");
+foreach (var formula in sized.Formulas.Values)
+{
+    using var image = SKBitmap.Decode((await Render(formula)).Png);
+    Check(InkWidth(image) > 0 && InkWidth(image) < image.Width - 4,
+        $"Reported {(formula.IsDisplay ? "aligned" : "inline")} formula renders within its bounds");
+}
+
+var lastHeight = 0;
+foreach (var delimiter in new[] { @"[x]", @"\bigl[x\bigr]", @"\Bigl[x\Bigr]", @"\biggl[x\biggr]", @"\Biggl[x\Biggr]" })
+{
+    using var image = SKBitmap.Decode((await Render(new MathFormula(delimiter, true))).Png);
+    var inkHeight = Enumerable.Range(0, image.Height)
+        .Count(y => Enumerable.Range(0, image.Width).Any(x => image.GetPixel(x, y).Alpha > 0));
+    Check(inkHeight > lastHeight, $"The delimiter size grows for {delimiter}");
+    lastHeight = inkHeight;
+}
+
+await Render(new MathFormula(@"\big[\Big\{\biggl\langle x\biggr\rangle\Big\}\big]", true));
+await Render(new MathFormula(@"\Biggl\|x\Biggm|y\Biggr\rVert+\lVert y\rVert", true));
+await Render(new MathFormula(@"\left\lvert\frac{1}{2}\right\rvert+\left\backslash x\right/", true));
+await Render(new MathFormula(@"\begin{aligned}\bigl\{a&=b\\c&=d\bigr\}\end{aligned}+\bigcup_n A_n", true));
+Check(await FormulaRenderer.RenderAsync(new MathFormula(@"\bigl x", true), 14, 0xff000000) is null &&
+    await FormulaRenderer.RenderAsync(new MathFormula(@"\bigr", true), 14, 0xff000000) is null,
+    "Invalid and incomplete sized delimiters fall back to source");
+
+var inlineFraction = await Render(new MathFormula(@"\frac{1}{2}", false));
+var displayFraction = await Render(new MathFormula(@"\frac{1}{2}", true));
+Check((await Render(new MathFormula(@"\dfrac{1}{2}", false))).Png.SequenceEqual(displayFraction.Png) &&
+    (await Render(new MathFormula(@"\tfrac{1}{2}", true))).Png.SequenceEqual(inlineFraction.Png),
+    "Explicit fraction styles match the corresponding native styles");
+Check((await Render(new MathFormula(@"\dfrac{1}{2}+\frac{3}{4}", false))).Png.SequenceEqual(
+        (await Render(new MathFormula(@"\left.\displaystyle\frac{1}{2}\right.+\frac{3}{4}", false))).Png),
+    "The fraction style change stays inside the fraction group");
+
 Check(await FormulaRenderer.RenderAsync(new MathFormula(@"\boxed{a", true), 14, 0xff000000) is null,
     "Unbalanced box falls back to source");
 Check(await FormulaRenderer.RenderAsync(new MathFormula(@"\notARealCommand{x}", true), 14, 0xff000000) is null,
